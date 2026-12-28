@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: go vet
+        run: go vet ./...
+      - name: test -race
+        run: go test -race -count=1 ./...
+      - name: test GOEXPERIMENT=simd -race
+        env:
+          GOEXPERIMENT: simd
+        run: go test -race -count=1 ./...
+      - name: test -tags nocolbert
+        run: go test -tags nocolbert -count=1 ./...
+      - name: test -tags bufpoison
+        run: go test -tags bufpoison -count=1 ./...
+      - name: fuzz smoke
+        run: |
+          go test -run=^$ -fuzz=FuzzParseDateRange -fuzztime=2s .
+          go test -run=^$ -fuzz=FuzzParseVectorTextF32 -fuzztime=2s .
+          go test -run=^$ -fuzz=FuzzAppendToChar -fuzztime=2s .
+          go test -run=^$ -fuzz=FuzzLevenshtein -fuzztime=2s .
+          go test -run=^$ -fuzz=FuzzSimilarity -fuzztime=2s .
+
+  cross-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Cross-compile matrix
+        run: |
+          GOOS=linux GOARCH=amd64 GOEXPERIMENT=simd go build ./...
+          GOOS=linux GOARCH=arm64 go build ./...
+          GOOS=linux GOARCH=386 go build ./...
+          GOOS=windows GOARCH=386 go build ./...
+          GOOS=windows GOARCH=amd64 go build ./...

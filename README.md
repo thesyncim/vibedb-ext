@@ -1,0 +1,117 @@
+# vibedb-ext
+
+Pure-Go PostgreSQL-compatible extension pack extracted from [VibeDB](https://github.com/thesyncim/vibedb), built on [`vibekit`](https://github.com/thesyncim/vibekit) and [`vibemem`](https://github.com/thesyncim/vibemem).
+
+- **Zero CGO**, **zero `"unsafe"` imports**, **zero `vibedb` dependency**
+- **Two direct dependencies**: `github.com/thesyncim/vibekit v0.2.0` (`bytemap`, `textscan`, `bufpoison`) and `github.com/thesyncim/vibemem v0.1.2` (optional off-heap scratch allocator)
+- **Zero-allocation hot paths**: lock-free copy-on-write snapshot dispatch (`managerSlot` packed `uint64` in `bytemap.Table`) and bounded scratch pools
+- **Go 1.27 SIMD**: optional `GOEXPERIMENT=simd` acceleration via `simd/archsimd` on `amd64` (AVX2, exiting via `archsimd.ClearAVXUpperBits()`) and `arm64` (NEON), with pure-Go scalar fallbacks everywhere else
+- **Host-decoupled hooks**: `colbert_maxsim` and `pg_stat_statements` integrate cleanly via small callbacks/interfaces
+
+## Install
+
+```bash
+go get github.com/thesyncim/vibedb-ext@v0.1.0
+```
+
+Requires Go 1.27 or newer.
+
+## Documentation
+
+- [Documentation Index](docs/README.md)
+- [Architecture](docs/architecture.md) — snapshot registry, packed slots, scratch pooling, SIMD dispatch, and host hooks
+- [API Reference](docs/api.md) — full extension catalog, SPI types, standalone helpers, and SQLSTATE error model
+- [Testing & Benchmarks](docs/testing.md) — test matrix, build tags, fuzz targets, cross-builds, and benchmark reproduction
+
+## Built-In Extensions
+
+| Extension | Version | Schema | Scalar Functions | Batch Functions | Table Functions |
+| --- | --- | --- | --- | --- | --- |
+| `btree_gist` | `1.7` | `public` | — | — | — |
+| `citext` | `1.6` | `public` | `citext_eq`, `citext_ne`, `citext_cmp`, `citext_hash` | `citext_eq`, `citext_cmp`, `citext_hash` | — |
+| `daterange` | `1.0` | `public` | `daterange`, `lower`, `upper`, `lower_inf`, `upper_inf`, `isempty`, `daterange_contains_date`, `daterange_overlaps`, `daterange_contains_range` | `daterange_contains_date`, `daterange_overlaps` | — |
+| `fuzzystrmatch` | `1.2` | `public` | `levenshtein`, `levenshtein_less_equal`, `soundex`, `dmetaphone`, `dmetaphone_alt` | `levenshtein`, `soundex` | — |
+| `pg_compat_format` | `1.0` | `public` | `to_char` | `to_char` | — |
+| `pg_stat_statements` | `1.11` | `public` | `pg_stat_statements_reset` | — | `pg_stat_statements` |
+| `pg_trgm` | `1.6` | `public` | `similarity`, `word_similarity`, `show_trgm` | `similarity` | — |
+| `pgcrypto` | `1.3` | `public` | `digest`, `hmac`, `gen_random_bytes`, `gen_random_uuid`, `gen_salt`, `crypt` | `digest` | — |
+| `plpgsql` | `1.0` | `pg_catalog` | — | — | — |
+| `unaccent` | `1.1` | `public` | `unaccent` | `unaccent` | — |
+| `uuid-ossp` | `1.1` | `public` | `uuid_generate_v4`, `uuid_generate_v5`, `uuid_nil`, `uuid_ns_dns`, `uuid_ns_url`, `uuid_ns_oid`, `uuid_ns_x500` | `uuid_generate_v4` | — |
+| `vector` | `0.8.0` | `public` | `l2_distance`, `cosine_distance`, `inner_product`, `l1_distance`, `vector_dims`, `vector_norm`, `colbert_maxsim`, `rrf_score` | `l2_distance`, `cosine_distance`, `inner_product`, `l1_distance`, `vector_norm` | — |
+
+## Quickstart
+
+```go
+package main
+
+import (
+	"fmt"
+
+	ext "github.com/thesyncim/vibedb-ext"
+)
+
+func main() {
+	m := ext.NewManager()
+	if err := m.CreateExtension("fuzzystrmatch", ext.CreateOptions{}); err != nil {
+		panic(err)
+	}
+	out, kind, isNull, err := m.EvalScalar("levenshtein", nil, []ext.Arg{
+		ext.TextArg([]byte("kitten")),
+		ext.TextArg([]byte("sitting")),
+	})
+	if err != nil || isNull || kind != ext.KindInt64 {
+		panic("unexpected evaluation result")
+	}
+	fmt.Println(ext.DecodeInt64(out)) // 3
+}
+```
+
+### Host Integration Hooks
+
+- **ColBERT MaxSim**: `colbert_maxsim` runs a built-in pure-Go scalar kernel by default; hosts can install a SIMD kernel via `ext.SetColBERTMaxSimFunc(fn)`. Pass `-tags nocolbert` to disable it.
+- **`pg_stat_statements`**: implement `ext.StatStatementsProvider` (`Snapshot` and `Reset`) and bind it with `m.SetStatStatementsProvider(p)`, or register a lazy default with `ext.SetStatStatementsFactory(fn)`.
+- **Off-heap scratch buffers**: construct a `vibemem.Allocator` with `ext.NewOffHeapAllocator(opts...)`, bind it with `m.SetAllocator(alloc)`, and acquire leases via `m.AcquireScratch(size)` (inherited across `m.Clone()`).
+
+## Benchmarks
+
+Measured on **Apple M4 Max** (`darwin/arm64`, `go1.27.0`, `GOEXPERIMENT=simd`, `GOMAXPROCS=2`, `-benchtime=250ms`, `-benchmem`). Reproduce with [docs/testing.md](docs/testing.md#benchmarks).
+
+| Benchmark | ns/op | B/op | allocs/op |
+| --- | ---: | ---: | ---: |
+| `BenchmarkManagerLookupScalar` | 88.81 | 0 | 0 |
+| `BenchmarkManagerIsEnabled` | 173.5 | 0 | 0 |
+| `BenchmarkManagerLookupScalarMixedCase` | 181.9 | 0 | 0 |
+| `BenchmarkRegistryGetParallel` | 68.32 | 0 | 0 |
+| `BenchmarkManagerRestore` | 77948 | 12046 | 32 |
+| `BenchmarkVectorL21536F32SIMD` | 370.7 | 0 | 0 |
+| `BenchmarkVectorL21536F32ScalarBaseline` | 1978 | 0 | 0 |
+| `BenchmarkVectorCosine1536F32SIMD` | 693.3 | 0 | 0 |
+| `BenchmarkVectorCosine1536F32ScalarBaseline` | 3170 | 0 | 0 |
+| `BenchmarkVectorBatchCosine256x384` | 37269 | 0 | 0 |
+| `BenchmarkLevenshteinASCII` | 52.36 | 0 | 0 |
+| `BenchmarkLevenshteinUTF8` | 300.9 | 0 | 0 |
+| `BenchmarkLevenshteinLessEqual` | 97.16 | 0 | 0 |
+| `BenchmarkLevenshteinSoundexAndDMetaphone/Soundex` | 20.66 | 0 | 0 |
+| `BenchmarkLevenshteinSoundexAndDMetaphone/DMetaphone` | 364.4 | 0 | 0 |
+| `BenchmarkPGTrgmSimilarity` | 2345 | 0 | 0 |
+| `BenchmarkUnaccentASCII` | 24.25 | 0 | 0 |
+| `BenchmarkUnaccentPortugueseUTF8` | 502.5 | 0 | 0 |
+| `BenchmarkUnaccentBatch256` | 54149 | 0 | 0 |
+| `BenchmarkCitextCmpASCII` | 146.6 | 0 | 0 |
+| `BenchmarkCitextCmpUTF8` | 967.4 | 0 | 0 |
+| `BenchmarkPGCryptoDigestSHA256` | 445.3 | 0 | 0 |
+| `BenchmarkPGCryptoHMACSHA256` | 955.8 | 0 | 0 |
+| `BenchmarkUUIDGenerateV4` | 327.5 | 0 | 0 |
+| `BenchmarkUUIDGenerateV5` | 444.6 | 0 | 0 |
+| `BenchmarkDateRangeContainsDate` | 200.2 | 0 | 0 |
+| `BenchmarkDateRangeOverlaps` | 302.5 | 0 | 0 |
+| `BenchmarkDateRangeCanonicalize` | 302.7 | 0 | 0 |
+| `BenchmarkToCharISODate` | 310.7 | 0 | 0 |
+| `BenchmarkToCharFullTimestamp` | 1632 | 0 | 0 |
+
+With `GOEXPERIMENT=simd` on Apple M4 Max (NEON), 1536-dim `float32` `l2_distance` is **5.34x faster** (`370.7` vs `1978 ns/op`) and `cosine_distance` is **4.57x faster** (`693.3` vs `3170 ns/op`), both at `0 B/op, 0 allocs/op`.
+
+## License
+
+MIT License — see [LICENSE](LICENSE).
