@@ -3,7 +3,7 @@
 Pure-Go PostgreSQL-compatible extension pack extracted from [VibeDB](https://github.com/thesyncim/vibedb), built on [`vibekit`](https://github.com/thesyncim/vibekit), [`vibemem`](https://github.com/thesyncim/vibemem), [`vibevec`](https://github.com/thesyncim/vibevec), [`vibetin`](https://github.com/thesyncim/vibetin), [`vibegraph`](https://github.com/thesyncim/vibegraph), [`vibejson`](https://github.com/thesyncim/vibejson), and [`vibedb-corpus`](https://github.com/thesyncim/vibedb-corpus).
 
 - **Zero CGO**, **zero `"unsafe"` imports**, **zero `vibedb` dependency**
-- **Owned-module dependency set**: stdlib, `github.com/cespare/xxhash/v2 v2.3.0`, `golang.org/x/sys v0.47.0`, and `thesyncim/*` modules (`vibekit v0.2.0`, `vibemem v0.2.0`, `vibevec v0.2.0`, `vibetin v0.1.0`, `vibegraph v0.2.0`, `vibejson v0.11.1`, `vibedb-corpus v0.2.0`; transitive `github.com/pierrec/lz4/v4 v4.1.28 // indirect`)
+- **Owned-module dependency set**: stdlib, `github.com/cespare/xxhash/v2 v2.3.0`, `golang.org/x/sys v0.51.0`, and `thesyncim/*` modules (`vibekit v0.5.0`, `vibemem v0.3.0`, `vibevec v0.2.0`, `vibetin v0.1.0`, `vibegraph v0.2.0`, `vibejson v0.11.1`, `vibedb-corpus v0.2.0`; transitive `github.com/pierrec/lz4/v4 v4.1.28 // indirect`)
 - **Zero-allocation hot paths**: lock-free copy-on-write snapshot dispatch (`managerSlot` packed `uint64` in `bytemap.Table`), bounded scratch pools, and RCU-sharded `statstatements.Registry`
 - **Go 1.27 SIMD**: optional `GOEXPERIMENT=simd` acceleration via `simd/archsimd` on `amd64` (AVX2, exiting via `archsimd.ClearAVXUpperBits()`) and `arm64` (NEON), with pure-Go scalar fallbacks everywhere else
 - **Host-decoupled hooks**: `colbert_maxsim` and `pg_stat_statements` integrate cleanly via small callbacks/interfaces
@@ -11,7 +11,7 @@ Pure-Go PostgreSQL-compatible extension pack extracted from [VibeDB](https://git
 ## Install
 
 ```bash
-go get github.com/thesyncim/vibedb-ext@v0.5.0
+go get github.com/thesyncim/vibedb-ext@v0.6.0
 ```
 
 Requires Go 1.27 or newer.
@@ -131,6 +131,13 @@ Pure-Go streaming PostgreSQL 16/17 `pg_dump` toolkit (`stdlib` + `vibekit/textsc
 - **Post-data statement classifier**: `DumpStmtClass` (`StmtBarrier`, `StmtNeutral`, `StmtPrimaryKey`, `StmtDeferred`) and token-based `ClassifyDumpStatement`.
 - **Zero-allocation COPY TSV & array decoder**: `CopyField`, `CopyRowScratch`, `IsCopyTerminator`, `DecodeCopyRow`, `AppendPGArrayToJSON`.
 - **Options & pgwire TCP import client**: `Options`, `Option`, `With*` builders, `ResolveOptions`, `Stats`, `Failure`, `Progress`, `PhasePostData`, `MaxRecordedFailures`, `ErrBulkUnsupported`, `ErrContinueOnErrorUnsupported`, `IsSkippableDumpError`, `TruncateSnippet`, `PGError`, `ImportPGWire`, `ImportPGWireConn`, `PingLocal`.
+
+### `github.com/thesyncim/vibedb-ext/planner`
+
+Zero-`vibedb`-dependency query planning, index/storage selection, predicate/projection analysis, and hypergraph DPccp join-order cost-based optimizer (33 production files, 14 test files) extracted from `vibedb/planner`:
+
+- Uses only stdlib, `github.com/cespare/xxhash/v2`, `vibejson`, `vibejson/x/{byteview,jsoncmp}`, `vibekit/crc32c`, and `vibemem/memlife` (zero `unsafe`, zero CGO).
+- `lane31k_planner_sql_bench_test.go` remains in `vibedb` until `sql/` is extracted.
 
 See [Architecture](docs/architecture.md#statstatements-subpackage) and [API Reference](docs/api.md#package-statstatements) for details.
 

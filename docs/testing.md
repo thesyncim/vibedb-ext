@@ -33,6 +33,8 @@ Note: `TestZeroAllocHotPaths` skips its strict allocation assertions when built 
 go test -v -run '^Example' ./...
 ```
 
+`planner/` tests run via `go test -race -count=1 ./planner` and `GOEXPERIMENT=simd go test -count=1 ./planner` (`planner/hypergraph_cbo_test.go` uses `github.com/thesyncim/vibedb-ext/alloctest` directly).
+
 ## Fuzz Targets
 
 Five fuzz targets live in `fuzz_test.go`:

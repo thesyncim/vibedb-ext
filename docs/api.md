@@ -267,3 +267,9 @@ Package `ext` (`import ext "github.com/thesyncim/vibedb-ext"`).
 - **Post-data classifier**: `DumpStmtClass` (`StmtBarrier`, `StmtNeutral`, `StmtPrimaryKey`, `StmtDeferred`), `ClassifyDumpStatement`
 - **COPY TSV & array decoding**: `CopyField`, `CopyRowScratch` (`Reset`), `IsCopyTerminator`, `DecodeCopyRow`, `AppendPGArrayToJSON`
 - **pgwire TCP client**: `PGError`, `ImportPGWire`, `ImportPGWireConn`, `PingLocal`
+
+## Package `planner`
+
+`import "github.com/thesyncim/vibedb-ext/planner"`
+
+Extracted verbatim from `vibedb/planner` (33 production files, zero `vibedb` dependencies, zero CGO, zero `unsafe`). Covers query plan representation, storage/index access path selection, predicate/projection analysis, cardinality estimation, and hypergraph DPccp join-order cost-based optimization.
