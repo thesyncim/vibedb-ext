@@ -186,6 +186,16 @@ Measured on **Apple M4 Max** (`darwin/arm64`, `go1.27.0`, `GOEXPERIMENT=simd`, `
 
 With `GOEXPERIMENT=simd` on Apple M4 Max (NEON), 1536-dim `float32` `l2_distance` is **5.34x faster** (`370.7` vs `1978 ns/op`) and `cosine_distance` is **4.57x faster** (`693.3` vs `3170 ns/op`), both at `0 B/op, 0 allocs/op`.
 
+### Tier 3 Relational Execution Kernels (`filterterm`, `qcell`, `scalardec`, `setkernel`, `windowkernel`)
+
+Pure-Go, zero-CGO, zero-`unsafe` query execution kernels extracted without adding any third-party dependencies:
+
+- **`filterterm`** (`656` prod LOC): exact decimal ordering over validated JSON number spellings (`CompareValidatedJSONNumbers`, `ParseDecimal`, overflow-safe `int64` arithmetic) and WHERE conjunct `Term` definitions.
+- **`qcell`** (`1,920` prod LOC): shared zero-alloc relational seam providing `Scalar`, `Cell`, pooled slab-backed pointer-free `Spool` (`SpoolCell` 24 B, 0 GC pointers), cooperative `CancelFlag`, `IntermediateBudget`/`AggregateBudget`, canonical exact-number hashing, `ExtremeOrder`, and pure-Go 16-way SWAR SwissTable matching.
+- **`scalardec`** (`649` prod LOC): reusable arbitrary-precision decimal arithmetic (`+`, `-`, `*`, `/`, `%`, integer divide) matching PostgreSQL display-scale preservation and half-away-from-zero division rounding with positioned error types.
+- **`setkernel`** (`1,613` prod LOC): SwissTable H2 set-operation kernel (`UNION`, `INTERSECT`, `EXCEPT` with `ALL`/`DISTINCT`) and budgeted multi-node `SetTreeExecutor`.
+- **`windowkernel`** (`5,652` prod LOC): single-owner SQL window-function kernel (`ROW_NUMBER`, `RANK`, `DENSE_RANK`, `LAG`, `LEAD`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `NTILE`, `PERCENT_RANK`, `CUME_DIST`, `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`) with `PARTITION BY`, `ORDER BY`, `ROWS`/`GROUPS`/`RANGE` frames, `EXCLUDE`, `DISTINCT`, `FILTER`, `NULLS FIRST`/`LAST`, `IGNORE`/`RESPECT NULLS`, LSD radix sort, exact decimal accumulators, and parallel partition evaluation.
+
 ## License
 
 MIT License — see [LICENSE](LICENSE).
