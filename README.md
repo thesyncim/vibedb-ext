@@ -145,6 +145,19 @@ Standalone SQL lexer, parser, AST, normalizer, and prepared-statement front end 
 - Uses only stdlib, `vibeexpr/{pginput,sqldatetime}`, `vibejson/x/byteview`, `vibekit/{sequence,textscan}`, and `vibemem/memlife` (zero CGO; `parser_read_reuse.go` uses compile-time `unsafe.Sizeof` only for retention accounting).
 - `fuzz_jsonb_window_test.go` remains in `vibedb` because it imports `vibedb/query`.
 
+### Query Engine Subpackages (Tier 2A)
+
+Zero-`store`, zero-`sql`, zero-new-dependency subsystems extracted from `vibedb/query`:
+
+- **Root `ext` (`pg_to_char_num.go`)**: `AppendPGToCharNumber` and `PGNumberValue` (PostgreSQL `to_char` numeric/Roman/scientific formatting, sibling to `to_char.go`).
+- **`github.com/thesyncim/vibedb-ext/asofwindow`**: `ASOFJoinInto` (`ASOFBackward`, `ASOFForward`, `ASOFNearest`), `SlidingMinMaxInto`, and `RangeWindowAggInto` (pure stdlib, `0 B/op` warm).
+- **`github.com/thesyncim/vibedb-ext/jsonpath`**: `CompilePath`, `CompiledPath`, `PointerFromDotted`, and RFC 6901 escaping helpers (`vibejson`).
+- **`github.com/thesyncim/vibedb-ext/graphfn`**: `Reader`, `Catalog`, `NamedGraph`, `Binding`, `LiveRouteReader`, `NodeCount`, and `AppendRouteJSON`.
+- **`github.com/thesyncim/vibedb-ext/slab`**: `ByteSlabArena` (`memlife.TieredSlab`), `OrderedSlab` scalar codec/comparator (`vibejson/x/byteview`), and `PageLog` / `PageLogReader` (`memlife`, `spill`).
+- **`github.com/thesyncim/vibedb-ext/pinnedjoin`**: lock-free copy-on-write `PinnedDimJoinCache`, noscan `PinnedDimTable`, and blocked Bloom filter (stdlib only).
+- **`github.com/thesyncim/vibedb-ext/spool`**: bounded columnar `RelationSpool` arena/cell storage with pluggable `CompareJSONNumbers` seam (`memlife`, `vibejson/x/byteview`).
+- **`github.com/thesyncim/vibedb-ext/fixpoint`**: `ApplyKernel` (CROSS/OUTER APPLY + memoization cache) and semi-naive `RecursiveFixpoint` (UNION ALL/DISTINCT with iteration/row/byte limits, `vibejson/x/byteview`).
+
 See [Architecture](docs/architecture.md#statstatements-subpackage) and [API Reference](docs/api.md#package-statstatements) for details.
 
 ## Benchmarks
