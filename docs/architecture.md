@@ -4,18 +4,27 @@
 
 ## Dependencies
 
-`go.mod` contains four direct dependencies:
+`go.mod` uses stdlib, `github.com/cespare/xxhash/v2 v2.3.0`, `golang.org/x/sys v0.47.0`, and owned `thesyncim/*` modules:
 
 - [`github.com/cespare/xxhash/v2`](https://github.com/cespare/xxhash) (`v2.3.0`)
   - Computes deterministic 64-bit `QueryID` fingerprints in `statstatements`.
 - [`github.com/thesyncim/vibekit`](https://github.com/thesyncim/vibekit) (`v0.2.0`)
-  - `bytemap.Table[V]` backs compile-time `Registry`, runtime `Manager` lookup snapshots, and `statstatements.MergeStatements` deduplication maps.
+  - `bytemap.Table[V]` backs compile-time `Registry`, runtime `Manager` lookup snapshots, `statstatements.MergeStatements` deduplication maps, and `indexcodec.DecodeRangeExcludeMap`.
+  - `bytemap.OrderedSlab` stores compact key and partition-key slabs decoded by `indexcodec.DecodeRangeExcludeMap`.
+  - `crc32c.Table` checksums `VVRMAP01` ordinal maps in `indexcodec`.
   - `textscan.Lower` performs branch-free ASCII case folding for mixed-case function and extension lookups.
   - `bufpoison.Fill` overwrites reused byte scratch buffers under `-race` or `-tags bufpoison`.
-- [`github.com/thesyncim/vibemem`](https://github.com/thesyncim/vibemem) (`v0.1.2`)
-  - Exposes optional off-heap working buffer management via `NewOffHeapAllocator`, `AcquireScratch`, and `Manager.SetAllocator` / `Manager.AcquireScratch` with OS RSS reclamation and optional `-tags memguard` guard-page protection.
+- [`github.com/thesyncim/vibemem`](https://github.com/thesyncim/vibemem) (`v0.2.0`)
+  - Exposes optional off-heap working buffer management via `NewOffHeapAllocator`, `AcquireScratch`, and `Manager.SetAllocator` / `Manager.AcquireScratch`.
+  - `vibemem/memlife` provides `Pool` and `ReuseCap` for `multimodal.MultiModalScratch`.
+- [`github.com/thesyncim/vibevec`](https://github.com/thesyncim/vibevec) (`v0.2.0`) — `hnsw`, `hybrid`, and `sparsevec` engines used by `multimodal`, `extops`, and `indexcodec`.
+- [`github.com/thesyncim/vibetin`](https://github.com/thesyncim/vibetin) (`v0.1.0`) — `pgfts` and `trgm` engines used by `multimodal` and `extops`.
+- [`github.com/thesyncim/vibegraph`](https://github.com/thesyncim/vibegraph) (`v0.2.0`) — CSR graph reader and traversal scratch used by `multimodal`.
+- [`github.com/thesyncim/vibejson`](https://github.com/thesyncim/vibejson) (`v0.11.1`) — compiled JSON pointers and zero-copy `byteview` helpers used by `indexcodec` and `extops`.
+- [`github.com/thesyncim/vibedb-corpus`](https://github.com/thesyncim/vibedb-corpus) (`v0.2.0`) — `rangeidx.DateRange` sentinel type used by `indexcodec`.
 - `golang.org/x/sys` (`v0.47.0`)
   - `cpu.CacheLinePad` prevents false sharing across shards in `statstatements.Registry`.
+- Indirect: `github.com/pierrec/lz4/v4` (`v4.1.28 // indirect`), pulled transitively by `vibevec` and `vibegraph`.
 
 ## Copy-on-Write Snapshot Registry and Manager
 
@@ -78,3 +87,19 @@ Package `github.com/thesyncim/vibedb-ext/statstatements` provides standalone SQL
 - **RCU Sharded Registry (`registry.go`)**: allocates 64 cache-line-padded shards (`NumShards = 64`) when `maxStatements >= 64` (or 1 shard for exact global LRU in small-capacity configs). Each shard maintains an `atomic.Pointer[statSnapTable]` open-addressed table for wait-free, zero-allocation warm hits, lock-free atomic counters and 16-bucket latency histograms (`LatencyBucketBoundsUS`), per-entry Welford mean/`M2` updates, and second-chance LRU eviction on cold inserts.
 - **Activity Tracker (`activity.go`)**: open-addressed hash table keyed by PID with backward-shift deletion (`Remove`), guarded by `sync.RWMutex`. `ActivitySnapshot` computes live `TxAgeMs` and `QueryAgeMs` and sorts longest-running sessions first.
 - **Cluster Aggregation (`cluster.go`, `//go:build !noext`)**: `MergeStatements` deduplicates `(QueryID, DBName, UserName)` using `bytemap.Table[uint32]` and combines `(n, mean, M2)` with Chan's parallel Welford algorithm (reconstructing `M2` from `StdDevExecTimeNs` if omitted over JSON). `ClusterAggregator` fans out non-recursive HTTP queries (`/debug/v1/stat_statements?cluster=false&limit=0`, `/debug/v1/stat_activity?cluster=false`, `POST /debug/v1/stat_statements/reset?cluster=false`) with `DefaultPeerTimeout` (3s) and a 16 MiB per-peer response cap, reporting partial node failures in `NodeErrors`.
+
+## `multimodal` Subpackage
+
+Package `github.com/thesyncim/vibedb-ext/multimodal` provides the storage-independent 4-modality cost planner and executor extracted from VibeDB:
+
+- **`PlanMultiModal`** (`planner.go`, `//go:build !noext`): evaluates cost across `MMPlanBSIPreFilterRaBitQ`, `MMPlanIVFRaBitQPostFilter`, `MMPlanHybridBP128RaBitQFusion`, `MMPlanGraphFirstExpand`, and `MMPlanVVR1Vamana` using stack-only value types (`0 B/op, 0 allocs/op`). Storage-specific BSI1 selectivity helpers remain in the host `query` adapter.
+- **`MultiModalExecutor`** (`exec.go`, `//go:build !noext`): executes all five strategies with reusable `MultiModalScratch` buffers pooled via `vibemem/memlife.Pool` and cleared with `memlife.ReuseCap`.
+- **`noext.go`** (`//go:build noext`): compiles minimal disabled stubs so `-tags noext` builds succeed cleanly.
+
+## `extops` Subpackage
+
+Package `github.com/thesyncim/vibedb-ext/extops` provides pure SQL extension dispatch metadata (`UndefinedFunctionError`, `CustomFuncProvider`, `CustomFunc`, `BatchCustomFunc`, `BuiltinExtensionProvider`, `IsPGCoreExtFallback`, `IsSparseVecLiteral`, `IsDenseVecLiteral`) and zero-allocation `TrgmOps` / `SparseVecOps` operator evaluators (`!noext`, with `noext` stubs).
+
+## `indexcodec` Subpackage
+
+Package `github.com/thesyncim/vibedb-ext/indexcodec` provides storage-independent metadata structs, option parsers, JSON-pointer vector/partition extractors, and binary checksummed docID map codecs for HNSW (`VVRMAP01` CRC32C), range/exclude (`VRMAP001` v2 SHA-256), sparsevec (`VSMAP001`), and trigram (`VTMAP001`) sidecar indexes.

@@ -1,0 +1,21 @@
+package indexcodec
+
+func eqFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	for i := range len(a) {
+		ca, cb := a[i], b[i]
+		if ca == cb {
+			continue
+		}
+		la := ca | 0x20
+		if la != cb|0x20 || la-'a' > 'z'-'a' {
+			return false
+		}
+	}
+	return true
+}

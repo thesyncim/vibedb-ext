@@ -1,9 +1,9 @@
 # vibedb-ext
 
-Pure-Go PostgreSQL-compatible extension pack extracted from [VibeDB](https://github.com/thesyncim/vibedb), built on [`vibekit`](https://github.com/thesyncim/vibekit) and [`vibemem`](https://github.com/thesyncim/vibemem).
+Pure-Go PostgreSQL-compatible extension pack extracted from [VibeDB](https://github.com/thesyncim/vibedb), built on [`vibekit`](https://github.com/thesyncim/vibekit), [`vibemem`](https://github.com/thesyncim/vibemem), [`vibevec`](https://github.com/thesyncim/vibevec), [`vibetin`](https://github.com/thesyncim/vibetin), [`vibegraph`](https://github.com/thesyncim/vibegraph), [`vibejson`](https://github.com/thesyncim/vibejson), and [`vibedb-corpus`](https://github.com/thesyncim/vibedb-corpus).
 
 - **Zero CGO**, **zero `"unsafe"` imports**, **zero `vibedb` dependency**
-- **Four direct dependencies**: `github.com/cespare/xxhash/v2 v2.3.0`, `github.com/thesyncim/vibekit v0.2.0` (`bytemap`, `textscan`, `bufpoison`), `github.com/thesyncim/vibemem v0.1.2` (optional off-heap scratch allocator), and `golang.org/x/sys v0.47.0` (`cpu.CacheLinePad`)
+- **Owned-module dependency set**: stdlib, `github.com/cespare/xxhash/v2 v2.3.0`, `golang.org/x/sys v0.47.0`, and `thesyncim/*` modules (`vibekit v0.2.0`, `vibemem v0.2.0`, `vibevec v0.2.0`, `vibetin v0.1.0`, `vibegraph v0.2.0`, `vibejson v0.11.1`, `vibedb-corpus v0.2.0`; transitive `github.com/pierrec/lz4/v4 v4.1.28 // indirect`)
 - **Zero-allocation hot paths**: lock-free copy-on-write snapshot dispatch (`managerSlot` packed `uint64` in `bytemap.Table`), bounded scratch pools, and RCU-sharded `statstatements.Registry`
 - **Go 1.27 SIMD**: optional `GOEXPERIMENT=simd` acceleration via `simd/archsimd` on `amd64` (AVX2, exiting via `archsimd.ClearAVXUpperBits()`) and `arm64` (NEON), with pure-Go scalar fallbacks everywhere else
 - **Host-decoupled hooks**: `colbert_maxsim` and `pg_stat_statements` integrate cleanly via small callbacks/interfaces
@@ -11,7 +11,7 @@ Pure-Go PostgreSQL-compatible extension pack extracted from [VibeDB](https://git
 ## Install
 
 ```bash
-go get github.com/thesyncim/vibedb-ext@v0.2.0
+go get github.com/thesyncim/vibedb-ext@v0.3.0
 ```
 
 Requires Go 1.27 or newer.
@@ -83,6 +83,28 @@ Standalone, bounded, lock-sharded SQL execution statistics (`pg_stat_statements`
 - **`Registry`**: 64 cache-line-padded shards (`golang.org/x/sys/cpu.CacheLinePad`) with wait-free RCU snapshot lookups, atomic latency histograms, online Welford mean/stddev tracking, and second-chance LRU eviction (exact global LRU when capacity `< 64`).
 - **`ActivityTracker`**: thread-safe open-addressed session table implementing `ActivityProvider`, deriving live `TxAgeMs`/`QueryAgeMs` and ordering longest-running transactions first.
 - **`MergeStatements` / `MergeActivity` / `ClusterAggregator`**: Chan's parallel Welford merge for exact combined mean/stddev across nodes, plus concurrent HTTP fan-out and cluster reset (`!noext` build tag).
+
+### `github.com/thesyncim/vibedb-ext/multimodal`
+
+Unified 4-modality cost planner and zero-allocation physical executor (`!noext`, with a minimal `noext` stub):
+
+- **`PlanMultiModal`**: deterministic, `0 B/op, 0 allocs/op` cost-based selection across `MMPlanBSIPreFilterRaBitQ`, `MMPlanIVFRaBitQPostFilter`, `MMPlanHybridBP128RaBitQFusion`, `MMPlanGraphFirstExpand`, and `MMPlanVVR1Vamana`.
+- **`MultiModalExecutor` / `MultiModalScratch`**: caller-owned and `memlife.Pool`-backed reusable scratch buffers running all 5 physical operators across `vibevec/hnsw`, `vibevec/hybrid`, `vibetin/pgfts`, and `vibegraph` at `0 B/op, 0 allocs/op` warm.
+
+### `github.com/thesyncim/vibedb-ext/extops`
+
+Storage-independent SQL extension dispatch metadata and zero-allocation similarity/sparsevec operator evaluators:
+
+- **`UndefinedFunctionError`** (SQLSTATE `42883`), **`CustomFuncProvider`**, **`CustomFunc`**, **`BatchCustomFunc`**, **`BuiltinExtensionProvider`**, **`IsPGCoreExtFallback`**, **`IsSparseVecLiteral`**, **`IsDenseVecLiteral`**.
+- **`TrgmOps`** (`%` match, `<->` distance, `Similarity`) and **`SparseVecOps`** (`<#>`, `<=>`, `<->`) evaluated through `vibetin/trgm` and `vibevec/sparsevec` at `0 B/op, 0 allocs/op` (`!noext`, with `noext` stubs).
+
+### `github.com/thesyncim/vibedb-ext/indexcodec`
+
+Storage-independent extension index metadata, option parsers, JSON extractors, and binary checksummed docID map codecs:
+
+- **HNSW & VVR1**: `HNSWIndexMeta`, `HNSWCatalogFile`, `HNSWConfig`, `ParseHNSWMetricName`, `ParseHNSWQuantOptions`, `HNSWRBQLists`, `HNSWRBQNProbe`, `CmpHNSWSearchResult`, `ExtractVectorFromJSON`, `ParseHNSWQueryVectorParam`, and CRC32C-checksummed `VVRMAP01` codec (`AppendVVR1Map`, `DecodeVVR1Map`).
+- **Range & Exclude**: `RangeIndexMeta`, `RangeCatalogFile`, `SentinelEqualityRange`, canonical length-framed JSON-pointer partition key encoder (`AppendExcludePartitionKey`), and SHA256-checksummed `VRMAP001` v2 codec (`AppendRangeExcludeMap`, `DecodeRangeExcludeMap`).
+- **Sparsevec & Trigram**: `SparseIndexMeta`, `SparseCatalogFile`, `SparseMapMagic`, `ParseSparseQuant`, `NewSparseIndexConfig`, `TrgmIndexMeta`, `TrgmCatalogFile`, `TrgmMapMagic`.
 
 See [Architecture](docs/architecture.md#statstatements-subpackage) and [API Reference](docs/api.md#package-statstatements) for details.
 

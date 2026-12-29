@@ -1,6 +1,6 @@
 # Documentation
 
-Documentation for `github.com/thesyncim/vibedb-ext` (root package `ext` and subpackage `statstatements`), a pure-Go, zero-CGO, zero-`unsafe` PostgreSQL-compatible extension pack built on [`vibekit`](https://github.com/thesyncim/vibekit) and [`vibemem`](https://github.com/thesyncim/vibemem).
+Documentation for `github.com/thesyncim/vibedb-ext` (root package `ext` and subpackages `statstatements`, `multimodal`, `extops`, and `indexcodec`), a pure-Go, zero-CGO, zero-`unsafe` PostgreSQL-compatible extension pack built on owned `thesyncim/*` modules (`vibekit`, `vibemem`, `vibevec`, `vibetin`, `vibegraph`, `vibejson`, and `vibedb-corpus`).
 
 - [Project Overview](../README.md) — extension matrix, `statstatements` subpackage, quickstart, and measured benchmarks
 - [Architecture](architecture.md) — copy-on-write snapshot lookup, packed `managerSlot`, zero-alloc scratch pooling, SIMD vector dispatch, host hooks, and `statstatements` RCU design

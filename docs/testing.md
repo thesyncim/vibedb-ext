@@ -20,7 +20,7 @@ Note: `TestZeroAllocHotPaths` skips its strict allocation assertions when built 
 | --- | --- |
 | `GOEXPERIMENT=simd` | Enables Go 1.27 `simd/archsimd` vector kernels on `amd64` (AVX2) and `arm64` (NEON) |
 | `nocolbert` | Replaces `colbert_maxsim` with a stub returning `ErrInvalidArgument` |
-| `noext` | Excludes `statstatements/cluster.go` HTTP cluster aggregation |
+| `noext` | Excludes `statstatements/cluster.go` and switches `multimodal` and `extops` similarity/sparsevec evaluators to disabled stubs |
 | `bufpoison` | Enables `vibekit/bufpoison.Fill` (`0xDB`) on reused byte scratch buffers without `-race` |
 | `race` | Automatically enables `bufpoison` and skips strict zero-alloc assertions in tests |
 

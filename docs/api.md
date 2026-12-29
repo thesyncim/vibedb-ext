@@ -168,3 +168,40 @@ Package `ext` (`import ext "github.com/thesyncim/vibedb-ext"`).
 - `(*ClusterAggregator).CollectStatements(ctx context.Context, opts SnapshotOptions) ClusterStatementsResult`
 - `(*ClusterAggregator).CollectActivity(ctx context.Context) ClusterActivityResult`
 - `(*ClusterAggregator).ResetCluster(ctx context.Context) map[string]string`
+
+## Package `multimodal`
+
+`import "github.com/thesyncim/vibedb-ext/multimodal"` (`!noext`, with minimal `noext` stubs).
+
+- `MultiModalStrategy`: `MMPlanBSIPreFilterRaBitQ`, `MMPlanIVFRaBitQPostFilter`, `MMPlanHybridBP128RaBitQFusion`, `MMPlanGraphFirstExpand`, `MMPlanVVR1Vamana`
+- `var ErrNoMultiModalEngine`
+- Types: `MultiModalQuerySpec`, `MultiModalCostParams`, `MultiModalPlanChoice`, `MultiModalQuery`, `MultiModalExecutor`, `MultiModalScratch`
+- `DefaultMultiModalCostParams() MultiModalCostParams`
+- `MeasureRoaringSelectivity(mask interface{ Count() uint64 }, corpusRows uint64) (uint64, float64)`
+- `MeasureBP128TermSelectivity(idx *pgfts.BP128Index, term []byte) (uint64, float64)`
+- `PlanMultiModal(spec MultiModalQuerySpec, params MultiModalCostParams) MultiModalPlanChoice`
+- `NewMultiModalScratch() *MultiModalScratch`, `AcquireMultiModalScratch() *MultiModalScratch`, `(*MultiModalScratch).Release()`
+- `(*MultiModalExecutor).ExecuteInto(q *MultiModalQuery, sc *MultiModalScratch) ([]hybrid.Hit, MultiModalPlanChoice, error)`
+- `(*MultiModalExecutor).ExecuteForcedInto(strategy MultiModalStrategy, q *MultiModalQuery, sc *MultiModalScratch) ([]hybrid.Hit, error)`
+
+## Package `extops`
+
+`import "github.com/thesyncim/vibedb-ext/extops"`.
+
+- `UndefinedFunctionError` (`SQLState() string` returns `"42883"`)
+- Interfaces: `CustomFuncProvider`, `CustomFunc`, `BatchCustomFunc`
+- `BuiltinExtensionProvider(name string) string`, `IsPGCoreExtFallback(name string) bool`
+- `IsSparseVecLiteral(b []byte) bool`, `IsDenseVecLiteral(b []byte) bool`
+- `VectorOp`: `VectorOpInnerProduct`, `VectorOpCosineDist`, `VectorOpL2Dist`
+- `const DefaultTrgmSimilarityThreshold float32 = 0.3`
+- `TrgmOps` (`!noext`, `noext` stub): `SetThreshold`, `Threshold`, `Similarity`, `Matches`, `Distance`
+- `SparseVecOps` (`!noext`, `noext` stub): `EvalBinaryOp(op VectorOp, aBytes, bBytes []byte) (val float64, valid bool, err error)`
+
+## Package `indexcodec`
+
+`import "github.com/thesyncim/vibedb-ext/indexcodec"`.
+
+- **HNSW / VVR1**: `HNSWCatalogSidecarFilename`, `HNSWMaxEfSearch`, `HNSWMapMagic`, `VVR1MapMagic`, `HNSWIndexMeta`, `HNSWCatalogFile`, `HNSWConfig`, `ParseHNSWMetricName`, `ParseHNSWQuantName`, `ParseHNSWQuantAndRBQ`, `ParseHNSWQuantOptions`, `HNSWRBQLists`, `HNSWRBQNProbe`, `CmpHNSWSearchResult`, `ExtractVectorFromJSON`, `ParseHNSWQueryVectorParam`, `AppendVVR1Map`, `DecodeVVR1Map`
+- **Range / Exclude**: `RangeCatalogSidecarFilename`, `SidecarMapHeaderSize`, `RangeExcludeMapVersion`, `MaxSidecarMapDocID`, `RangeMapMagic`, `SentinelEqualityRange`, `RangeIndexMeta`, `RangeCatalogFile`, `RangeExcludeMapEntry`, `AppendExcludePartitionKey`, `AppendRangeExcludeMap`, `DecodeRangeExcludeMap`
+- **Sparsevec**: `SparseCatalogSidecarFilename`, `SparseMapMagic`, `SparseIndexMeta`, `SparseCatalogFile`, `ParseSparseQuant`, `NewSparseIndexConfig`
+- **Trigram**: `TrgmCatalogSidecarFilename`, `TrgmMapMagic`, `TrgmIndexMeta`, `TrgmCatalogFile`
