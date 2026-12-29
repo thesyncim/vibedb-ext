@@ -464,7 +464,11 @@ func (e *windowExecutor) windowExactCell(kind windowFunctionKind, float bool) (q
 		if kind == windowAvg {
 			sum /= float64(e.aggregate.n)
 		}
-		return qcell.Cell{Kind: qcell.KindNumber, Word: math.Float64bits(sum)}, nil
+		if math.IsNaN(sum) || math.IsInf(sum, 0) {
+			return qcell.Cell{}, ErrFloat8Overflow
+		}
+		e.numberOut = strconv.AppendFloat(e.numberOut[:0], sum, 'g', -1, 64)
+		return qcell.Cell{Kind: qcell.KindNumber, Word: math.Float64bits(sum), Raw: e.numberOut}, nil
 	}
 	coefficient, scale := &d.a, d.leftScale
 	if kind == windowAvg {

@@ -124,22 +124,40 @@ type Plan struct {
 	Functions []FunctionSpec
 }
 
+// Exported windowkernel sentinel errors.
+var (
+	ErrWindowInput = errWindowInput
+	ErrWindowPlan  = errWindowPlan
+	ErrWindowFrame = errWindowFrame
+	ErrWindowSize  = errWindowSize
+	ErrWindowAlias = errWindowAlias
+)
+
 // Executor is a reusable, single-owner window-function operator.
 type Executor struct {
-	inner windowExecutor
+	inner        windowExecutor
+	orderScratch []windowOrderKey
+	funcScratch  []windowFunctionSpec
 }
 
 // Execute runs plan over input under budget and cancel, returning the retained
-// byte charge. Results are available on Result() until the next Execute or Release.
+// byte charge. Results are available on Result() until the next Execute,
+// ResetResult, or Release.
 func (e *Executor) Execute(input *qcell.Spool, plan *Plan, budget *qcell.IntermediateBudget, cancel *qcell.CancelFlag) (int64, error) {
 	if plan == nil {
 		return 0, errWindowPlan
 	}
-	order := make([]windowOrderKey, len(plan.Order))
+	if cap(e.orderScratch) < len(plan.Order) {
+		e.orderScratch = make([]windowOrderKey, len(plan.Order))
+	}
+	order := e.orderScratch[:len(plan.Order)]
 	for i, k := range plan.Order {
 		order[i] = windowOrderKey{column: k.Column, descending: k.Descending, nulls: k.Nulls}
 	}
-	funcs := make([]windowFunctionSpec, len(plan.Functions))
+	if cap(e.funcScratch) < len(plan.Functions) {
+		e.funcScratch = make([]windowFunctionSpec, len(plan.Functions))
+	}
+	funcs := e.funcScratch[:len(plan.Functions)]
 	for i, f := range plan.Functions {
 		funcs[i] = windowFunctionSpec{
 			kind:    f.Kind,
@@ -171,5 +189,32 @@ func (e *Executor) Execute(input *qcell.Spool, plan *Plan, budget *qcell.Interme
 // Result returns the output Spool indexed by original input row ordinal.
 func (e *Executor) Result() *qcell.Spool { return &e.inner.result }
 
+// ResetResult clears the output Spool while retaining backing capacity for reuse.
+func (e *Executor) ResetResult() { e.inner.result.Reset() }
+
 // Release drops all retained buffers.
-func (e *Executor) Release() { e.inner.release() }
+func (e *Executor) Release() {
+	e.inner.release()
+	e.orderScratch = nil
+	e.funcScratch = nil
+}
+
+// CompareOrderCells compares two cells belonging to owner under key's direction
+// and NULL placement rules.
+func CompareOrderCells(owner *qcell.Spool, left, right qcell.SpoolCell, key OrderKey) int {
+	return compareWindowOrderCells(owner, left, right, windowOrderKey{
+		column:     key.Column,
+		descending: key.Descending,
+		nulls:      key.Nulls,
+	})
+}
+
+// CompareOrderValues compares two decoded scalars under key's direction and
+// NULL placement rules.
+func CompareOrderValues(left, right qcell.Scalar, key OrderKey) int {
+	return compareWindowOrderValues(left, right, windowOrderKey{
+		column:     key.Column,
+		descending: key.Descending,
+		nulls:      key.Nulls,
+	})
+}

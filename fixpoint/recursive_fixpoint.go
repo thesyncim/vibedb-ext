@@ -92,6 +92,32 @@ func normalizeBudgetLimit[T ~int | ~int64](domain, field string, value, defaultV
 	return value, nil
 }
 
+// RecursiveFixpointConfig holds validated, normalized recursive fixpoint limits
+// returned by NormalizeRecursiveFixpointOptions.
+type RecursiveFixpointConfig struct {
+	Columns       int
+	Union         RecursiveUnionMode
+	MaxIterations int
+	MaxRows       int
+	MaxBytes      int64
+}
+
+// NormalizeRecursiveFixpointOptions validates options and expands zero fields
+// to their finite defaults.
+func NormalizeRecursiveFixpointOptions(options RecursiveFixpointOptions) (RecursiveFixpointConfig, error) {
+	norm, err := normalizeRecursiveFixpointOptions(options)
+	if err != nil {
+		return RecursiveFixpointConfig{}, err
+	}
+	return RecursiveFixpointConfig{
+		Columns:       norm.columns,
+		Union:         norm.union,
+		MaxIterations: norm.maxIterations,
+		MaxRows:       norm.maxRows,
+		MaxBytes:      norm.maxBytes,
+	}, nil
+}
+
 func normalizeRecursiveFixpointOptions(options RecursiveFixpointOptions) (recursiveFixpointOptions, error) {
 	if options.Columns <= 0 {
 		return recursiveFixpointOptions{}, fmt.Errorf("fixpoint: recursive fixpoint needs a positive column count, got %d: %w", options.Columns, ErrRecursiveConfig)
