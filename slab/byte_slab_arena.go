@@ -94,6 +94,40 @@ func (a *ByteSlabArena) LargeSlabsLen() int {
 	return len(a.extra.largeSlabs)
 }
 
+// SlabCount returns the number of standard bump-allocated slabs held by a.
+func (a *ByteSlabArena) SlabCount() int {
+	if a == nil {
+		return 0
+	}
+	return len(a.slabs)
+}
+
+// HasExtra reports whether cold oversized/lease storage has been allocated.
+func (a *ByteSlabArena) HasExtra() bool {
+	return a != nil && a.extra != nil
+}
+
+// Slab returns the i-th standard slab slice (for layout/inspection tests).
+func (a *ByteSlabArena) Slab(i int) []byte {
+	return a.slabs[i]
+}
+
+// InstallInlineSlab installs caller-provided initial slabs (for example, a
+// small inline buffer backing a single-row result) when a has no capacity yet.
+func (a *ByteSlabArena) InstallInlineSlab(slabs [][]byte) {
+	if a == nil || a.dataCap != 0 || len(slabs) == 0 {
+		return
+	}
+	total := 0
+	for _, s := range slabs {
+		total += cap(s)
+	}
+	a.slabs = slabs
+	a.activeSlab = 0
+	a.dataLen = 0
+	a.dataCap = total
+}
+
 func (a *ByteSlabArena) ensureExtra() *byteSlabExtra {
 	if a.extra == nil {
 		a.extra = new(byteSlabExtra)

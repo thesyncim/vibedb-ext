@@ -125,9 +125,13 @@ func (c Cell) AppendJSON(dst []byte) []byte {
 }
 
 // NullCell returns a SQL NULL cell.
+// NullCell returns an explicit SQL NULL cell.
 func NullCell() Cell { return Cell{kind: TypeNull, raw: nullBytes} }
 
 func nullCell() Cell { return NullCell() }
+
+// MissingCell returns a missing/absent SQL NULL cell distinct from explicit null.
+func MissingCell() Cell { return Cell{kind: TypeNull, flag: cellMissing, raw: nullBytes} }
 
 // BoolCell returns a SQL boolean cell.
 func BoolCell(v bool) Cell {
@@ -142,9 +146,28 @@ func IntCell(v int64) Cell {
 	return Cell{kind: TypeNumber, word: uint64(v), flag: cellInteger}
 }
 
+// NumberCell returns a numeric cell preserving its exact JSON spelling bytes.
+func NumberCell(raw []byte) Cell {
+	return Cell{kind: TypeNumber, flag: cellNumberRaw, raw: raw}
+}
+
+// NumberIntCell returns an exact int64 numeric cell preserving raw JSON bytes.
+func NumberIntCell(v int64, raw []byte) Cell {
+	flag := cellInteger
+	if len(raw) > 0 {
+		flag |= cellNumberRaw
+	}
+	return Cell{kind: TypeNumber, word: uint64(v), flag: flag, raw: raw}
+}
+
 // StringCell returns a string cell.
 func StringCell(text string) Cell {
 	return Cell{kind: TypeString, text: text}
+}
+
+// StringRawCell returns a string cell preserving both decoded text and raw JSON bytes.
+func StringRawCell(text string, raw []byte) Cell {
+	return Cell{kind: TypeString, text: text, raw: raw}
 }
 
 // JSONCell returns a raw JSON cell.

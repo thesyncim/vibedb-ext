@@ -118,6 +118,22 @@ func (s *PinnedDimProbeScratch) Prepare(batchLen int) {
 	}
 }
 
+// OutRows returns the reusable matched row buffer populated by ProbeInt64Batch.
+func (s *PinnedDimProbeScratch) OutRows() []uint64 {
+	if s == nil {
+		return nil
+	}
+	return s.outRows
+}
+
+// OutFound returns the reusable hit-mask buffer populated by ProbeInt64Batch.
+func (s *PinnedDimProbeScratch) OutFound() []bool {
+	if s == nil {
+		return nil
+	}
+	return s.outFound
+}
+
 func newPinnedDimTable(key PinnedDimCacheKey, buckets int, rows []uint64, allInt64 bool) *PinnedDimTable {
 	t := &PinnedDimTable{
 		key:      key,

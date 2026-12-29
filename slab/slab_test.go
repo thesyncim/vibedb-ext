@@ -58,6 +58,29 @@ func TestByteSlabArenaAndOrderedSlab(t *testing.T) {
 			t.Fatalf("expected encoded[%d] < encoded[%d], got %d", i, i+1, c)
 		}
 	}
+
+	// Raw-preserving constructors and zero-alloc decimal comparison.
+	rawInt := NewIntRawScalar(42, []byte("42"), []byte("42.0"))
+	enc := AppendSlabScalar(nil, rawInt)
+	dec, end := DecodeSlabScalar(enc, 0)
+	if end != len(enc) || string(dec.Num()) != "42" || string(dec.Raw()) != "42.0" {
+		t.Fatalf("raw int roundtrip mismatch: num=%q raw=%q", dec.Num(), dec.Raw())
+	}
+	if c := CompareOrderedScalar(NewIntScalar(1), NewDecimalScalar([]byte("1.00")), Asc); c != 0 {
+		t.Fatalf("expected 1 == 1.00, got %d", c)
+	}
+	if c := CompareOrderedScalar(NewDecimalScalar([]byte("1.2")), NewDecimalScalar([]byte("1.25")), Asc); c >= 0 {
+		t.Fatalf("expected 1.2 < 1.25, got %d", c)
+	}
+
+	// Inline slab install hook.
+	var inlineArena ByteSlabArena
+	var backing [1][256]byte
+	slabs := [1][]byte{backing[0][:0]}
+	inlineArena.InstallInlineSlab(slabs[:])
+	if inlineArena.SlabCount() != 1 || inlineArena.Cap() != 256 || inlineArena.HasExtra() {
+		t.Fatalf("inline slab mismatch: count=%d cap=%d extra=%v", inlineArena.SlabCount(), inlineArena.Cap(), inlineArena.HasExtra())
+	}
 }
 
 func TestPageLogSpillAndRead(t *testing.T) {

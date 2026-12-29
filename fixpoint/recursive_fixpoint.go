@@ -212,6 +212,96 @@ func (f *RecursiveFixpoint) Run(
 	return f.run(program, options, -1)
 }
 
+// RunStopAfter evaluates program to a fixpoint, stopping cleanly once
+// stopAfterRows rows have been admitted when stopAfterRows >= 0.
+func (f *RecursiveFixpoint) RunStopAfter(
+	program RecursiveFixpointProgram,
+	options RecursiveFixpointOptions,
+	stopAfterRows int,
+) (RecursiveResult, error) {
+	return f.run(program, options, stopAfterRows)
+}
+
+// RetainedBytes returns the total byte footprint currently retained by f's
+// result, working level, and DISTINCT identity index.
+func (f *RecursiveFixpoint) RetainedBytes() int64 {
+	if f == nil {
+		return 0
+	}
+	return saturatedBytes(
+		saturatedBytes(f.result.retainedBytes(), f.working.retainedBytes()),
+		f.identity.retainedBytes(),
+	)
+}
+
+// MaxBytes returns the active byte limit configured on f.
+func (f *RecursiveFixpoint) MaxBytes() int64 {
+	if f == nil {
+		return 0
+	}
+	return f.options.maxBytes
+}
+
+// SetMaxBytes updates the active byte limit on f.
+func (f *RecursiveFixpoint) SetMaxBytes(limit int64) {
+	if f == nil {
+		return
+	}
+	f.options.maxBytes = limit
+}
+
+// Reset resets result, working, identity, and run options while keeping
+// warmed backing capacity for reuse.
+func (f *RecursiveFixpoint) Reset() {
+	if f == nil {
+		return
+	}
+	f.result.reset()
+	f.working.reset()
+	f.identity.reset()
+	f.options = recursiveFixpointOptions{}
+}
+
+// ResultCellsCap returns the retained capacity of the result cell slice.
+func (f *RecursiveFixpoint) ResultCellsCap() int {
+	if f == nil {
+		return 0
+	}
+	return cap(f.result.cells)
+}
+
+// ResultDataCap returns the retained capacity of the result raw byte slice.
+func (f *RecursiveFixpoint) ResultDataCap() int {
+	if f == nil {
+		return 0
+	}
+	return cap(f.result.data)
+}
+
+// ResultEndsCap returns the retained capacity of the result end-offset slice.
+func (f *RecursiveFixpoint) ResultEndsCap() int {
+	if f == nil {
+		return 0
+	}
+	return cap(f.result.ends)
+}
+
+// WorkingCellsCap returns the retained capacity of the working-level cell slice.
+func (f *RecursiveFixpoint) WorkingCellsCap() int {
+	if f == nil {
+		return 0
+	}
+	return cap(f.working.cells)
+}
+
+// IdentitySlotsCap returns the retained capacity of the DISTINCT identity slots.
+func (f *RecursiveFixpoint) IdentitySlotsCap() int {
+	if f == nil {
+		return 0
+	}
+	return cap(f.identity.slots)
+}
+
 func (f *RecursiveFixpoint) run(
 	program RecursiveFixpointProgram,
 	options RecursiveFixpointOptions,

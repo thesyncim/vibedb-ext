@@ -97,6 +97,47 @@ func TestApplyKernelOuterAndMemo(t *testing.T) {
 	}
 }
 
+func TestCellConstructorsAndRecursiveAccessors(t *testing.T) {
+	if !MissingCell().IsMissing() || MissingCell().ValueKind() != TypeNull {
+		t.Fatal("MissingCell mismatch")
+	}
+	num := NumberCell([]byte("1.2500"))
+	if num.ValueKind() != TypeNumber || string(num.Raw()) != "1.2500" {
+		t.Fatalf("NumberCell mismatch: kind=%v raw=%q", num.ValueKind(), num.Raw())
+	}
+	numInt := NumberIntCell(42, []byte("42"))
+	if numInt.ValueKind() != TypeNumber || string(numInt.Raw()) != "42" {
+		t.Fatalf("NumberIntCell mismatch: kind=%v raw=%q", numInt.ValueKind(), numInt.Raw())
+	}
+	str := StringRawCell("a\nb", []byte(`"a\nb"`))
+	if text, ok := str.Text(); !ok || text != "a\nb" || string(str.Raw()) != `"a\nb"` {
+		t.Fatalf("StringRawCell mismatch: text=%q ok=%v raw=%q", text, ok, str.Raw())
+	}
+
+	var fp RecursiveFixpoint
+	defer fp.Release()
+	res, err := fp.RunStopAfter(counterProg{limit: 5}, RecursiveFixpointOptions{
+		Columns: 1, Union: RecursiveUnionAll, MaxIterations: 10, MaxRows: 100, MaxBytes: 1 << 20,
+	}, 3)
+	if err != nil || res.Rows() != 3 {
+		t.Fatalf("RunStopAfter rows=%d err=%v, want 3", res.Rows(), err)
+	}
+	if fp.RetainedBytes() <= 0 || fp.MaxBytes() != 1<<20 {
+		t.Fatalf("RetainedBytes=%d MaxBytes=%d", fp.RetainedBytes(), fp.MaxBytes())
+	}
+	if fp.ResultCellsCap() == 0 {
+		t.Fatal("expected non-zero ResultCellsCap")
+	}
+	fp.SetMaxBytes(2 << 20)
+	if fp.MaxBytes() != 2<<20 {
+		t.Fatalf("SetMaxBytes got %d", fp.MaxBytes())
+	}
+	fp.Reset()
+	if fp.MaxBytes() != 0 {
+		t.Fatalf("expected MaxBytes()==0 after Reset, got %d", fp.MaxBytes())
+	}
+}
+
 func ExampleRecursiveFixpoint() {
 	var fp RecursiveFixpoint
 	defer fp.Release()

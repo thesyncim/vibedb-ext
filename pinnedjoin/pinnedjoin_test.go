@@ -2,9 +2,61 @@ package pinnedjoin
 
 import (
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 )
+
+func typeHasPointer(t reflect.Type) bool {
+	if t == nil {
+		return false
+	}
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Chan, reflect.Func, reflect.Interface, reflect.String, reflect.UnsafePointer:
+		return true
+	case reflect.Array:
+		return typeHasPointer(t.Elem())
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if typeHasPointer(t.Field(i).Type) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func TestPinnedDimStructsPointerFree(t *testing.T) {
+	metaType := reflect.TypeOf(pinnedDimKeyMeta{})
+	if got := metaType.Size(); got != 24 {
+		t.Fatalf("sizeof(pinnedDimKeyMeta) = %d, want 24", got)
+	}
+	if typeHasPointer(metaType) {
+		t.Fatal("pinnedDimKeyMeta contains a Go pointer")
+	}
+	if typeHasPointer(reflect.TypeOf(joinBloomBlock{})) {
+		t.Fatal("joinBloomBlock contains a Go pointer")
+	}
+	elemTypes := []struct {
+		name string
+		typ  reflect.Type
+	}{
+		{"buckets", reflect.TypeOf(int32(0))},
+		{"next", reflect.TypeOf(int32(0))},
+		{"rows", reflect.TypeOf(uint64(0))},
+		{"intKeys", reflect.TypeOf(int64(0))},
+		{"keyMeta", metaType},
+		{"keyBytes", reflect.TypeOf(byte(0))},
+		{"bloom.blocks", reflect.TypeOf(joinBloomBlock{})},
+	}
+	for _, tc := range elemTypes {
+		if typeHasPointer(tc.typ) {
+			t.Fatalf("PinnedDimTable.%s element type %s contains a Go pointer", tc.name, tc.typ)
+		}
+	}
+}
 
 func TestPinnedDimJoinCacheInt64AndScalars(t *testing.T) {
 	cache := NewPinnedDimJoinCache(8)
@@ -24,6 +76,14 @@ func TestPinnedDimJoinCacheInt64AndScalars(t *testing.T) {
 	}
 	if _, ok := tbl.ProbeInt64(31); ok {
 		t.Fatal("expected miss for 31")
+	}
+	var sc PinnedDimProbeScratch
+	probeKeys := []int64{30, 31, 60}
+	if matched := tbl.ProbeInt64Batch(probeKeys, &sc); matched != 2 {
+		t.Fatalf("ProbeInt64Batch matched = %d, want 2", matched)
+	}
+	if !sc.OutFound()[0] || sc.OutRows()[0] != 11 || sc.OutFound()[1] || !sc.OutFound()[2] || sc.OutRows()[2] != 21 {
+		t.Fatalf("unexpected scratch results: found=%v rows=%v", sc.OutFound()[:3], sc.OutRows()[:3])
 	}
 	var wg sync.WaitGroup
 	for range 4 {

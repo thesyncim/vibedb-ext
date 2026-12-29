@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
-	"math/big"
+	"strconv"
+
+	"github.com/thesyncim/vibedb-ext/filterterm"
 )
 
 // Direction controls ascending/descending ordering for slab comparisons.
@@ -82,8 +84,14 @@ func (s Scalar) StringValue() string { return s.sval }
 // Raw returns s's raw JSON spelling bytes.
 func (s Scalar) Raw() []byte { return s.raw }
 
+// Num returns s's canonical numeric JSON bytes when set.
+func (s Scalar) Num() []byte { return s.num }
+
 // NewNullScalar constructs a NULL scalar.
 func NewNullScalar() Scalar { return Scalar{kind: kindNull, raw: nullBytes} }
+
+// NewAbsentNullScalar constructs an absent/missing NULL scalar (nil raw bytes).
+func NewAbsentNullScalar() Scalar { return Scalar{kind: kindNull} }
 
 // NewBoolScalar constructs a boolean scalar.
 func NewBoolScalar(v bool) Scalar {
@@ -97,16 +105,36 @@ func NewBoolScalar(v bool) Scalar {
 // NewIntScalar constructs an exact int64 number scalar.
 func NewIntScalar(v int64) Scalar { return Scalar{kind: kindNumber, isInt: true, ival: v} }
 
+// NewIntRawScalar constructs an exact int64 number scalar preserving num and raw bytes.
+func NewIntRawScalar(v int64, num, raw []byte) Scalar {
+	return Scalar{kind: kindNumber, isInt: true, ival: v, num: num, raw: raw}
+}
+
 // NewDecimalScalar constructs a decimal number scalar from its raw JSON spelling.
 func NewDecimalScalar(raw []byte) Scalar {
 	return Scalar{kind: kindNumber, num: raw, raw: raw}
 }
 
+// NewNumberRawScalar constructs a number scalar preserving distinct num and raw bytes.
+func NewNumberRawScalar(num, raw []byte) Scalar {
+	return Scalar{kind: kindNumber, num: num, raw: raw}
+}
+
 // NewStringScalar constructs a string scalar.
 func NewStringScalar(s string) Scalar { return Scalar{kind: kindString, sval: s} }
 
+// NewStringRawScalar constructs a string scalar preserving decoded text and raw JSON bytes.
+func NewStringRawScalar(s string, raw []byte) Scalar {
+	return Scalar{kind: kindString, sval: s, raw: raw}
+}
+
 // NewContainerScalar constructs a container (array/object) scalar.
 func NewContainerScalar(raw []byte) Scalar { return Scalar{kind: kindContainer, raw: raw} }
+
+// NewContainerRawScalar constructs a container scalar preserving optional decoded string key and raw JSON bytes.
+func NewContainerRawScalar(s string, raw []byte) Scalar {
+	return Scalar{kind: kindContainer, sval: s, raw: raw}
+}
 
 // SpillBudgetError reports that a PageLog scratch allocation exceeded its limit.
 type SpillBudgetError struct {
@@ -190,22 +218,13 @@ func CompareOrderedScalar(a, b Scalar, dir Direction) int {
 }
 
 func compareDecimalBytes(a, b Scalar) int {
-	ar, br := new(big.Rat), new(big.Rat)
-	var okA, okB bool
-	if a.isInt {
-		ar.SetInt64(a.ival)
-		okA = true
-	} else {
-		_, okA = ar.SetString(string(a.num))
+	var abuf, bbuf [24]byte
+	an, bn := a.num, b.num
+	if a.isInt && len(an) == 0 {
+		an = strconv.AppendInt(abuf[:0], a.ival, 10)
 	}
-	if b.isInt {
-		br.SetInt64(b.ival)
-		okB = true
-	} else {
-		_, okB = br.SetString(string(b.num))
+	if b.isInt && len(bn) == 0 {
+		bn = strconv.AppendInt(bbuf[:0], b.ival, 10)
 	}
-	if okA && okB {
-		return ar.Cmp(br)
-	}
-	return bytes.Compare(a.num, b.num)
+	return filterterm.CompareValidatedJSONNumbers(an, bn)
 }

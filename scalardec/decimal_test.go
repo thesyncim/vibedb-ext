@@ -51,6 +51,55 @@ func TestDecimalOperations(t *testing.T) {
 	}
 }
 
+func TestDecimalScratchExports(t *testing.T) {
+	var d Decimal
+	budget := NewBudget(1 << 20)
+	if err := d.Reserve(BaseBytes, 0, "scratch", budget); err != nil {
+		t.Fatal(err)
+	}
+	ls, err := d.ParseNumber(d.A(), []byte("10.00"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := d.ParseNumber(d.B(), []byte("4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.SetLeftScale(ls)
+	d.SetRightScale(rs)
+	if d.LeftScale() != ls || d.RightScale() != rs {
+		t.Fatal("scale getter/setter mismatch")
+	}
+	qscale, err := d.Divide(0, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := d.AppendNumber(nil, d.Result(), qscale, 0, "division", budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filterterm.CompareValidatedJSONNumbers(out, []byte("2.5")) != 0 {
+		t.Fatalf("got %q, want 2.5", out)
+	}
+	if err := d.MulPow10(d.A(), 2); err != nil {
+		t.Fatal(err)
+	}
+	if DigitsUpper(d.A()) <= 0 {
+		t.Fatal("expected positive DigitsUpper")
+	}
+	if sum, err := CheckedScale(2, 3); err != nil || sum != 5 {
+		t.Fatalf("CheckedScale(2,3) = (%d,%v)", sum, err)
+	}
+	if d.Pow() == nil || d.Rem() == nil || d.Aux() == nil || d.Lease() == nil {
+		t.Fatal("expected non-nil scratch pointers")
+	}
+	digits := d.AppendBigDecimal(d.Digits()[:0], d.A())
+	d.SetDigits(digits)
+	if string(d.Digits()) != "100000" {
+		t.Fatalf("AppendBigDecimal got %q, want 100000", d.Digits())
+	}
+}
+
 func FuzzDecimalBinary(f *testing.F) {
 	f.Add([]byte("1.25"), []byte("2.5"), uint8(Add))
 	f.Add([]byte("100"), []byte("3"), uint8(Divide))

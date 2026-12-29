@@ -46,6 +46,26 @@ func TestRelationSpoolMaterializeAndCompare(t *testing.T) {
 	if c := sp.compareCells(sp.columns[0].cells[0], &sp, sp.columns[0].cells[1]); c <= 0 {
 		t.Fatalf("expected 42 > 7, got cmp=%d", c)
 	}
+
+	var pub RelationSpool
+	defer pub.Release()
+	pubFrame := NewStatementFrame(1 << 20)
+	if _, err := pub.Materialize(&sliceCursor{rows: cur.rows}, 2, pubFrame, nil, "pub"); err != nil {
+		t.Fatal(err)
+	}
+	if pub.Rows() != 2 || pub.Columns() != 2 || pub.DataBytes() <= 0 || pub.DataCapacity() < pub.DataBytes() {
+		t.Fatalf("RelationSpool mismatch: rows=%d cols=%d bytes=%d cap=%d", pub.Rows(), pub.Columns(), pub.DataBytes(), pub.DataCapacity())
+	}
+	if pub.KindAt(0, 0) != TypeNumber || pub.KindAt(1, 1) != TypeString || pub.IsMissingAt(0, 0) {
+		t.Fatal("RelationSpool cell metadata mismatch")
+	}
+	if RetainedBytes(2, 2, int64(pub.DataBytes())) <= 0 {
+		t.Fatal("expected positive RetainedBytes")
+	}
+	pub.Reset()
+	if pub.Rows() != 0 {
+		t.Fatalf("expected Rows()==0 after Reset, got %d", pub.Rows())
+	}
 }
 
 func ExampleCompareJSONNumbers() {
