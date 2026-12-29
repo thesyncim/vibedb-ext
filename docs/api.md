@@ -248,3 +248,22 @@ Package `ext` (`import ext "github.com/thesyncim/vibedb-ext"`).
 
 - Schema & generation: `TableDDL`, `IndexDDL`, `Config`, `DefaultTestConfig`, `DefaultBenchConfig`, `Region`, `Nation`, `Supplier`, `Customer`, `Part`, `PartSupp`, `Order`, `LineItem`, `DataSet`, `Generate`
 - Queries & comparison: `ColKind` (`ColString`, `ColInt`, `ColNumeric`, `ColApproxNumeric`), `QuerySpec`, `Queries`, `CreateTables`, `CreateIndexes`, `Load`, `ExecuteQuery`, `CompareResults`
+
+## Package `benchcorpus`
+
+`import "github.com/thesyncim/vibedb-ext/benchcorpus"` (stdlib only).
+
+- `type Document struct { Key string; JSON []byte }`
+- `Key(i int) string`
+- `Corpus(n int, highCardinality bool) []Document`
+- `Generate(n int, highCardinality bool, visit func(Document) error) error`
+
+## Package `pgdump`
+
+`import "github.com/thesyncim/vibedb-ext/pgdump"` (stdlib + `vibekit/textscan`, optional `simd/archsimd`).
+
+- **Options & errors**: `DefaultBatchSize`, `DefaultMaxBatchBytes`, `DefaultInsertBatchRows`, `DefaultMaxDeferredBytes`, `PhasePostData`, `MaxRecordedFailures`, `ErrContinueOnErrorUnsupported`, `ErrBulkUnsupported`, `Stats`, `Failure`, `Progress`, `Options`, `Option`, `WithBatchSize`, `WithMaxBatchBytes`, `WithInsertBatchRows`, `WithSkipUnsupported`, `WithBulk`, `WithMaxDeferredBytes`, `WithContinueOnError`, `WithOnFailure`, `WithOnSkipped`, `WithProgress`, `ResolveOptions`, `IsSkippableDumpError`, `TruncateSnippet`
+- **Streaming splitter**: `ChunkKind` (`ChunkSQL`, `ChunkCopy`), `CopyHeader`, `StreamReader`, `NewStreamReader` (`BytesRead`, `ReadCopyLine`, `NextStatement`)
+- **Post-data classifier**: `DumpStmtClass` (`StmtBarrier`, `StmtNeutral`, `StmtPrimaryKey`, `StmtDeferred`), `ClassifyDumpStatement`
+- **COPY TSV & array decoding**: `CopyField`, `CopyRowScratch` (`Reset`), `IsCopyTerminator`, `DecodeCopyRow`, `AppendPGArrayToJSON`
+- **pgwire TCP client**: `PGError`, `ImportPGWire`, `ImportPGWireConn`, `PingLocal`

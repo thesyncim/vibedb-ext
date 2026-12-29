@@ -27,7 +27,7 @@ Note: `TestZeroAllocHotPaths` skips its strict allocation assertions when built 
 
 ## Runnable Examples
 
-`example_test.go` covers `Manager.EvalScalar`, `Similarity`, `ParseDateRange`, `AppendToChar`, and `L2DistanceF32`. `statstatements/example_test.go` covers `NormalizeSQL`, `Registry`, `MergeStatements`, and `ActivityTracker`:
+`example_test.go` covers `Manager.EvalScalar`, `Similarity`, `ParseDateRange`, `AppendToChar`, and `L2DistanceF32`. `statstatements/example_test.go` covers `NormalizeSQL`, `Registry`, `MergeStatements`, and `ActivityTracker`. `benchcorpus/example_test.go` covers `Corpus`. `pgdump/example_test.go` covers `StreamReader`, `ClassifyDumpStatement`, `DecodeCopyRow`, and `AppendPGArrayToJSON`:
 
 ```bash
 go test -v -run '^Example' ./...

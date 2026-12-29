@@ -111,3 +111,8 @@ Six zero-`vibedb`-dependency helper packages sit alongside the extension pack:
 - **`alloctest`, `benchalloc`, `benchstats`, `loopbackport`** (stdlib only): steady-state allocation assertions, unrounded batch/concurrent benchmark counters, platform disk/CPU counters (build-tagged `linux || darwin` with `!linux && !darwin` fallbacks), and persistent loopback port reservation below common OS ephemeral ranges (`[20000, 32768)`).
 - **`sqloracle`** (stdlib + `vibekit/bytemap`): deterministic schema/predicate generator and differential SQL parity suites operating strictly over `database/sql`.
 - **`tpch`** (stdlib + `vibekit/bytemap`): deterministic 8-table TPC-H generator, DDL, 14 SQL queries with exact `math/big.Rat` reference evaluators, and `database/sql` loader/comparator helpers.
+
+## `benchcorpus` and `pgdump` Subpackages
+
+- **`benchcorpus`** (stdlib only): deterministic JSON document generator with streaming (`Generate`) and materialized (`Corpus`) entry points, pinned by SHA-256 fixture digests.
+- **`pgdump`** (stdlib + `vibekit/textscan`, optional `simd/archsimd`): storage-independent streaming PostgreSQL 16/17 dump toolkit comprising `StreamReader` (`bufio.Reader.ReadSlice`, zero token-size caps), Go 1.27 `GOEXPERIMENT=simd` normal-SQL byte scanning on `amd64` (AVX2 with `ClearAVXUpperBits()`) and `arm64` (NEON) with pure-Go scalar fallback, token-based `ClassifyDumpStatement`, zero-allocation COPY TSV/array decoders (`DecodeCopyRow`, `AppendPGArrayToJSON`), import options/helpers, and a standalone pgwire TCP client (`ImportPGWire`, `ImportPGWireConn`, `PingLocal`). Embedded `*sql.DB` execution (`copy.go`, `copy_values.go`, `importer.go`) remains in `vibedb` because it couples directly to `vibedb/sql` and `vibedb/sql/driver`.

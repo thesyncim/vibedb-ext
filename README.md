@@ -11,7 +11,7 @@ Pure-Go PostgreSQL-compatible extension pack extracted from [VibeDB](https://git
 ## Install
 
 ```bash
-go get github.com/thesyncim/vibedb-ext@v0.4.0
+go get github.com/thesyncim/vibedb-ext@v0.5.0
 ```
 
 Requires Go 1.27 or newer.
@@ -116,6 +116,21 @@ Zero-`vibedb`-dependency packages extracted from VibeDB's test, benchmark, and v
 - **`github.com/thesyncim/vibedb-ext/loopbackport`** (stdlib only): persistent loopback TCP port reservation (`Listen`, `Reserve`, `ReserveN`) in `[20000, 32768)` strictly below default OS ephemeral port ranges.
 - **`github.com/thesyncim/vibedb-ext/sqloracle`** (stdlib + `vibekit/bytemap`): deterministic SQL schema/predicate/row generator and `database/sql` differential parity oracles (`ExecSchema`, `CheckTLP`, `CheckTLPGroupBy`, `CheckTLPJoin`, `CheckNoREC`, `RunTLPSeed`, `RunNoRECSeed`, `RunDQPSeed`, `RunDMLMaintenanceSeed`, `RunColumnarVCSBVsDocumentVCS1Seed`).
 - **`github.com/thesyncim/vibedb-ext/tpch`** (stdlib + `vibekit/bytemap`): deterministic TPC-H dataset generator (`Generate`, `Config`, `DefaultTestConfig`, `DefaultBenchConfig`), 8-table DDL (`TableDDL`, `IndexDDL`), 14 analytical SQL queries with exact `big.Rat` reference evaluators (`Queries`), and `database/sql` helpers (`CreateTables`, `CreateIndexes`, `Load`, `ExecuteQuery`, `CompareResults`).
+
+### `github.com/thesyncim/vibedb-ext/benchcorpus`
+
+Deterministic JSON document corpus generator (`stdlib` only) extracted from `vibedb/internal/benchcorpus`:
+
+- **`Key`**, **`Corpus`**, **`Generate`**, **`Document`**: fixed-width lexical keys (`doc:%08d`) and streaming/materialized deterministic JSON documents with optional fixed-length high-cardinality substitution (exact SHA-256 fixtures verified by `TestCorpusStableFixture`).
+
+### `github.com/thesyncim/vibedb-ext/pgdump`
+
+Pure-Go streaming PostgreSQL 16/17 `pg_dump` toolkit (`stdlib` + `vibekit/textscan`, optional `GOEXPERIMENT=simd` via `simd/archsimd`):
+
+- **Streaming SQL splitter**: `StreamReader`, `NewStreamReader`, `ChunkKind` (`ChunkSQL`, `ChunkCopy`), `CopyHeader` with O(1) memory `ReadSlice` scanning and SIMD normal-byte acceleration on `amd64` (AVX2) and `arm64` (NEON).
+- **Post-data statement classifier**: `DumpStmtClass` (`StmtBarrier`, `StmtNeutral`, `StmtPrimaryKey`, `StmtDeferred`) and token-based `ClassifyDumpStatement`.
+- **Zero-allocation COPY TSV & array decoder**: `CopyField`, `CopyRowScratch`, `IsCopyTerminator`, `DecodeCopyRow`, `AppendPGArrayToJSON`.
+- **Options & pgwire TCP import client**: `Options`, `Option`, `With*` builders, `ResolveOptions`, `Stats`, `Failure`, `Progress`, `PhasePostData`, `MaxRecordedFailures`, `ErrBulkUnsupported`, `ErrContinueOnErrorUnsupported`, `IsSkippableDumpError`, `TruncateSnippet`, `PGError`, `ImportPGWire`, `ImportPGWireConn`, `PingLocal`.
 
 See [Architecture](docs/architecture.md#statstatements-subpackage) and [API Reference](docs/api.md#package-statstatements) for details.
 
