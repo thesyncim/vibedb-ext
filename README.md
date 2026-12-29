@@ -11,7 +11,7 @@ Pure-Go PostgreSQL-compatible extension pack extracted from [VibeDB](https://git
 ## Install
 
 ```bash
-go get github.com/thesyncim/vibedb-ext@v0.3.0
+go get github.com/thesyncim/vibedb-ext@v0.4.0
 ```
 
 Requires Go 1.27 or newer.
@@ -105,6 +105,17 @@ Storage-independent extension index metadata, option parsers, JSON extractors, a
 - **HNSW & VVR1**: `HNSWIndexMeta`, `HNSWCatalogFile`, `HNSWConfig`, `ParseHNSWMetricName`, `ParseHNSWQuantOptions`, `HNSWRBQLists`, `HNSWRBQNProbe`, `CmpHNSWSearchResult`, `ExtractVectorFromJSON`, `ParseHNSWQueryVectorParam`, and CRC32C-checksummed `VVRMAP01` codec (`AppendVVR1Map`, `DecodeVVR1Map`).
 - **Range & Exclude**: `RangeIndexMeta`, `RangeCatalogFile`, `SentinelEqualityRange`, canonical length-framed JSON-pointer partition key encoder (`AppendExcludePartitionKey`), and SHA256-checksummed `VRMAP001` v2 codec (`AppendRangeExcludeMap`, `DecodeRangeExcludeMap`).
 - **Sparsevec & Trigram**: `SparseIndexMeta`, `SparseCatalogFile`, `SparseMapMagic`, `ParseSparseQuant`, `NewSparseIndexConfig`, `TrgmIndexMeta`, `TrgmCatalogFile`, `TrgmMapMagic`.
+
+### Testing, Benchmarking & Oracle Helpers
+
+Zero-`vibedb`-dependency packages extracted from VibeDB's test, benchmark, and verification harnesses:
+
+- **`github.com/thesyncim/vibedb-ext/alloctest`** (stdlib only): `PerRun` retries `testing.AllocsPerRun` until steady-state warm allocations settle (skips counting under `-race`).
+- **`github.com/thesyncim/vibedb-ext/benchalloc`** (stdlib only): `Run` (cold/warm modes) and `Concurrent` (barrier-synchronized multi-stream batching) reporting unrounded `net-threads/batch`, `bytes/batch`, and `allocs/batch` metrics.
+- **`github.com/thesyncim/vibedb-ext/benchstats`** (stdlib only): `DiskBytes` (allocated sector counts including sparse files on Unix, apparent size elsewhere) and `ProcessCPU` (user + system `getrusage` time on Unix, zero elsewhere).
+- **`github.com/thesyncim/vibedb-ext/loopbackport`** (stdlib only): persistent loopback TCP port reservation (`Listen`, `Reserve`, `ReserveN`) in `[20000, 32768)` strictly below default OS ephemeral port ranges.
+- **`github.com/thesyncim/vibedb-ext/sqloracle`** (stdlib + `vibekit/bytemap`): deterministic SQL schema/predicate/row generator and `database/sql` differential parity oracles (`ExecSchema`, `CheckTLP`, `CheckTLPGroupBy`, `CheckTLPJoin`, `CheckNoREC`, `RunTLPSeed`, `RunNoRECSeed`, `RunDQPSeed`, `RunDMLMaintenanceSeed`, `RunColumnarVCSBVsDocumentVCS1Seed`).
+- **`github.com/thesyncim/vibedb-ext/tpch`** (stdlib + `vibekit/bytemap`): deterministic TPC-H dataset generator (`Generate`, `Config`, `DefaultTestConfig`, `DefaultBenchConfig`), 8-table DDL (`TableDDL`, `IndexDDL`), 14 analytical SQL queries with exact `big.Rat` reference evaluators (`Queries`), and `database/sql` helpers (`CreateTables`, `CreateIndexes`, `Load`, `ExecuteQuery`, `CompareResults`).
 
 See [Architecture](docs/architecture.md#statstatements-subpackage) and [API Reference](docs/api.md#package-statstatements) for details.
 

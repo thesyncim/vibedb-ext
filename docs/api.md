@@ -205,3 +205,46 @@ Package `ext` (`import ext "github.com/thesyncim/vibedb-ext"`).
 - **Range / Exclude**: `RangeCatalogSidecarFilename`, `SidecarMapHeaderSize`, `RangeExcludeMapVersion`, `MaxSidecarMapDocID`, `RangeMapMagic`, `SentinelEqualityRange`, `RangeIndexMeta`, `RangeCatalogFile`, `RangeExcludeMapEntry`, `AppendExcludePartitionKey`, `AppendRangeExcludeMap`, `DecodeRangeExcludeMap`
 - **Sparsevec**: `SparseCatalogSidecarFilename`, `SparseMapMagic`, `SparseIndexMeta`, `SparseCatalogFile`, `ParseSparseQuant`, `NewSparseIndexConfig`
 - **Trigram**: `TrgmCatalogSidecarFilename`, `TrgmMapMagic`, `TrgmIndexMeta`, `TrgmCatalogFile`
+
+## Package `alloctest`
+
+`import "github.com/thesyncim/vibedb-ext/alloctest"` (stdlib only).
+
+- `PerRun(runs int, f func()) float64` — steady-state `testing.AllocsPerRun` retrying until transient process allocations settle; under `-race`, executes `f` without counting.
+
+## Package `benchalloc`
+
+`import "github.com/thesyncim/vibedb-ext/benchalloc"` (stdlib only).
+
+- `Run(b *testing.B, warm bool, run func())` — runs cold (`b.Loop`) or warmed batch measurements reporting `net-threads/batch`, `bytes/batch`, and `allocs/batch`.
+- `Concurrent(b *testing.B, n int, run func(int) error)` — barrier-synchronized `n`-stream batch benchmark reporting the same unrounded counters.
+
+## Package `benchstats`
+
+`import "github.com/thesyncim/vibedb-ext/benchstats"` (stdlib only).
+
+- `DiskBytes(info fs.FileInfo) int64` — allocated block bytes (`st.Blocks * 512`) on Linux/macOS, falling back to `info.Size()`.
+- `ProcessCPU() time.Duration` — process user + system CPU time via `syscall.Getrusage` on Linux/macOS, `0` elsewhere.
+
+## Package `loopbackport`
+
+`import "github.com/thesyncim/vibedb-ext/loopbackport"` (stdlib only).
+
+- `const Low = 20000`, `const High = 32768`, `var ErrExhausted`
+- `Listen(listen func(network, address string) (net.Listener, error)) (net.Listener, error)`
+- `Reserve() (string, error)`
+- `ReserveN(count int) ([]string, error)`
+
+## Package `sqloracle`
+
+`import "github.com/thesyncim/vibedb-ext/sqloracle"` (stdlib + `vibekit/bytemap`).
+
+- Generator & types: `ColType` (`ColInteger`, `ColNumeric`, `ColString`, `ColBoolean`), `Column`, `Index`, `Table`, `Schema`, `Generator`, `NewGenerator(seed uint64) *Generator`, `Predicate`, `Discrepancy`
+- Schema & oracles: `ExecSchema`, `CheckTLP`, `CheckTLPGroupBy`, `CheckTLPJoin`, `CheckNoREC`, `RunTLPSeed`, `RunNoRECSeed`, `RunDQPSeed`, `RunDMLMaintenanceSeed`, `RunColumnarVCSBVsDocumentVCS1Seed`
+
+## Package `tpch`
+
+`import "github.com/thesyncim/vibedb-ext/tpch"` (stdlib + `vibekit/bytemap`).
+
+- Schema & generation: `TableDDL`, `IndexDDL`, `Config`, `DefaultTestConfig`, `DefaultBenchConfig`, `Region`, `Nation`, `Supplier`, `Customer`, `Part`, `PartSupp`, `Order`, `LineItem`, `DataSet`, `Generate`
+- Queries & comparison: `ColKind` (`ColString`, `ColInt`, `ColNumeric`, `ColApproxNumeric`), `QuerySpec`, `Queries`, `CreateTables`, `CreateIndexes`, `Load`, `ExecuteQuery`, `CompareResults`

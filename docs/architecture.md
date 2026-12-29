@@ -103,3 +103,11 @@ Package `github.com/thesyncim/vibedb-ext/extops` provides pure SQL extension dis
 ## `indexcodec` Subpackage
 
 Package `github.com/thesyncim/vibedb-ext/indexcodec` provides storage-independent metadata structs, option parsers, JSON-pointer vector/partition extractors, and binary checksummed docID map codecs for HNSW (`VVRMAP01` CRC32C), range/exclude (`VRMAP001` v2 SHA-256), sparsevec (`VSMAP001`), and trigram (`VTMAP001`) sidecar indexes.
+
+## Test, Benchmark, and Oracle Subpackages
+
+Six zero-`vibedb`-dependency helper packages sit alongside the extension pack:
+
+- **`alloctest`, `benchalloc`, `benchstats`, `loopbackport`** (stdlib only): steady-state allocation assertions, unrounded batch/concurrent benchmark counters, platform disk/CPU counters (build-tagged `linux || darwin` with `!linux && !darwin` fallbacks), and persistent loopback port reservation below common OS ephemeral ranges (`[20000, 32768)`).
+- **`sqloracle`** (stdlib + `vibekit/bytemap`): deterministic schema/predicate generator and differential SQL parity suites operating strictly over `database/sql`.
+- **`tpch`** (stdlib + `vibekit/bytemap`): deterministic 8-table TPC-H generator, DDL, 14 SQL queries with exact `math/big.Rat` reference evaluators, and `database/sql` loader/comparator helpers.
