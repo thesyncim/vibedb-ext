@@ -287,8 +287,10 @@ func extremeKeyOf(o ExtremeOrder, text string) (extremeKey, bool) {
 		if err != nil {
 			return extremeKey{}, false
 		}
-		utc := micros + int64(zone)*1_000_000
-		return extremeKey{hi: utc, lo: int64(zone)}, true
+		// PostgreSQL keeps the zone in seconds west of UTC and orders
+		// equal instants by it; zone here is seconds east.
+		utc := micros - int64(zone)*1_000_000
+		return extremeKey{hi: utc, lo: -int64(zone)}, true
 	default:
 		return extremeKey{}, false
 	}

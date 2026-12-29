@@ -74,3 +74,16 @@ func TestSwissMatchAndBudget(t *testing.T) {
 		t.Fatalf("expected Used=0, got %d", ib.Used())
 	}
 }
+
+func TestCompareExtremeTimeTZ(t *testing.T) {
+	// PostgreSQL timetz_cmp orders by UTC instant, then by zone west of UTC.
+	if c := CompareExtremeText(ExtremeTimeTZ, "10:00:00+02", "09:00:00+01"); c >= 0 {
+		t.Fatalf("CompareExtremeText(10:00:00+02, 09:00:00+01) = %d, want < 0", c)
+	}
+	if c := CompareExtremeText(ExtremeTimeTZ, "09:00:00+01", "08:00:00+00"); c >= 0 {
+		t.Fatalf("CompareExtremeText(09:00:00+01, 08:00:00+00) = %d, want < 0", c)
+	}
+	if c := CompareExtremeText(ExtremeTimeTZ, "10:00:00+02", "08:00:00+00"); c >= 0 {
+		t.Fatalf("CompareExtremeText(10:00:00+02, 08:00:00+00) = %d, want < 0", c)
+	}
+}

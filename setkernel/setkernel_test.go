@@ -78,3 +78,38 @@ func TestSetTreeAllOperations(t *testing.T) {
 		}
 	}
 }
+
+func TestSetTreeEscapedRawStringSizing(t *testing.T) {
+	left := sliceSource{rows: [][]qcell.Cell{
+		{{Kind: qcell.KindString, Text: `{"id":"scalar"}`, Raw: []byte(`"{\"id\":\"scalar\"}"`)}},
+		{{Kind: qcell.KindString, Text: "a\n", Raw: []byte(`"a\n"`)}},
+		{{Kind: qcell.KindString, Text: "plain", Raw: []byte(`"plain"`)}},
+	}}
+	right := sliceSource{rows: [][]qcell.Cell{
+		{{Kind: qcell.KindString, Text: `{"id":"scalar"}`, Raw: []byte(`"{\"id\":\"scalar\"}"`)}},
+		{{Kind: qcell.KindString, Text: "b\\c", Raw: []byte(`"b\\c"`)}},
+	}}
+	prog := sliceProgram{sources: []sliceSource{left, right}}
+	var exec SetTreeExecutor
+	defer exec.Release()
+	for _, op := range []SetTreeOperation{
+		SetTreeUnionAll,
+		SetTreeUnionDistinct,
+		SetTreeIntersectAll,
+		SetTreeIntersectDistinct,
+		SetTreeExceptAll,
+		SetTreeExceptDistinct,
+	} {
+		plan := SetTreePlan{
+			Root: 2,
+			Nodes: []SetTreeNode{
+				NewSetTreeLeaf(0, 1),
+				NewSetTreeLeaf(1, 1),
+				NewSetTreeBinary(op, 0, 1),
+			},
+		}
+		if _, err := exec.Run(plan, prog, SetTreeOptions{}); err != nil {
+			t.Fatalf("op %d: %v", op, err)
+		}
+	}
+}

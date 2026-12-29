@@ -1,6 +1,7 @@
 package setkernel
 
 import (
+	"bytes"
 	"github.com/thesyncim/vibedb-ext/qcell"
 
 	"errors"
@@ -466,9 +467,12 @@ func materializeSetTreeLeaf(dst *qcell.Spool, source SetTreeSource, rows, column
 				return 0, fmt.Errorf("setkernel: set-expression leaf cell %d/%d has type %d: %w", row, column, cell.Kind, ErrSetTreeSource)
 			}
 			n := int64(qcell.EncodedCellJSONBytes(cell))
-			if cell.Kind == qcell.KindString && len(cell.Raw) == 0 && len(cell.Text) > 0 {
-				// Account conservatively for decoded string bytes when escapes exist.
-				n = qcell.SaturatedBytes(n, int64(len(cell.Text)))
+			if cell.Kind == qcell.KindString && len(cell.Text) > 0 {
+				// Account conservatively for decoded string bytes when OwnCell
+				// must also store decoded text (no raw, short raw, or escapes).
+				if len(cell.Raw) == 0 || len(cell.Raw) < 2 || bytes.IndexByte(cell.Raw, '\\') >= 0 {
+					n = qcell.SaturatedBytes(n, int64(len(cell.Text)))
+				}
 			}
 			if payload > math.MaxInt64-n {
 				return 0, ErrSetTreeSize
