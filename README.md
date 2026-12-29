@@ -156,6 +156,7 @@ Zero-`store`, zero-`sql`, zero-new-dependency subsystems extracted from `vibedb/
 - **`github.com/thesyncim/vibedb-ext/slab`**: `ByteSlabArena` (`memlife.TieredSlab`), `OrderedSlab` scalar codec/comparator (`vibejson/x/byteview`), and `PageLog` / `PageLogReader` (`memlife`, `spill`).
 - **`github.com/thesyncim/vibedb-ext/pinnedjoin`**: lock-free copy-on-write `PinnedDimJoinCache`, noscan `PinnedDimTable`, and blocked Bloom filter (stdlib only).
 - **`github.com/thesyncim/vibedb-ext/spool`**: bounded columnar `RelationSpool` arena/cell storage with pluggable `CompareJSONNumbers` seam (`memlife`, `vibejson/x/byteview`).
+- **`github.com/thesyncim/vibedb-ext/filespill`**: bounded temporary-file run `Manager`, quota/cancel-enforced streaming writers, length-prefixed binary framing (`FrameReader`, `WriteFrame`), fail-closed `Decoder`, generic `ReduceRuns`, and `TakeSpan` (`vibekit/bytemap`, `vibejson/x/byteview`).
 - **`github.com/thesyncim/vibedb-ext/fixpoint`**: `ApplyKernel` (CROSS/OUTER APPLY + memoization cache) and semi-naive `RecursiveFixpoint` (UNION ALL/DISTINCT with iteration/row/byte limits, `vibejson/x/byteview`).
 
 See [Architecture](docs/architecture.md#statstatements-subpackage) and [API Reference](docs/api.md#package-statstatements) for details.
