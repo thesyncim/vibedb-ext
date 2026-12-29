@@ -136,3 +136,57 @@ func TestMemoFlatIndexAndOptimizerCacheActiveZeroAllocs(t *testing.T) {
 		t.Fatalf("expected cache.gen wrapped to 1, got %d", opt.cache.gen)
 	}
 }
+
+func TestEqualitySelectivityEstimateBytesZeroAllocs(t *testing.T) {
+	mcv := []ValueFrequency{
+		{Value: `"a"`, Frequency: 0.05},
+		{Value: `"b"`, Frequency: 0.05},
+		{Value: `"c"`, Frequency: 0.05},
+		{Value: `"d"`, Frequency: 0.05},
+		{Value: `"e"`, Frequency: 0.05},
+		{Value: `"f"`, Frequency: 0.05},
+		{Value: `"g"`, Frequency: 0.05},
+		{Value: `"h"`, Frequency: 0.05},
+		{Value: `"i"`, Frequency: 0.05},
+		{Value: `"j"`, Frequency: 0.05},
+	}
+	cat, err := NewStatisticsCatalog(1, []TableStatistics{
+		{
+			Table:    "docs",
+			Rows:     ExactEstimate(1000),
+			RowBytes: ExactEstimate(32),
+			Columns: []ColumnStatistics{
+				{Path: "/status", Distinct: ExactEstimate(20), MostCommon: mcv},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tbl, ok := cat.Table("docs")
+	if !ok {
+		t.Fatal("missing docs table")
+	}
+	col, ok := tbl.Column("/status")
+	if !ok {
+		t.Fatal("missing /status column")
+	}
+	hit := []byte(`"g"`)
+	miss := []byte(`"z"`)
+	if got := col.EqualitySelectivityEstimateBytes(hit).Value; got != 0.05 {
+		t.Fatalf("hit selectivity = %v, want 0.05", got)
+	}
+	if allocs := testing.AllocsPerRun(500, func() {
+		var buf [128]byte
+		n := copy(buf[:], hit)
+		if col.EqualitySelectivityEstimateBytes(buf[:n]).Value != 0.05 {
+			panic("unexpected hit selectivity")
+		}
+		n = copy(buf[:], miss)
+		if col.EqualitySelectivityEstimateBytes(buf[:n]).Value <= 0 {
+			panic("unexpected miss selectivity")
+		}
+	}); allocs != 0 {
+		t.Fatalf("EqualitySelectivityEstimateBytes allocs/run = %v, want 0", allocs)
+	}
+}

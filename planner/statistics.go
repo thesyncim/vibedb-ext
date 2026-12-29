@@ -679,10 +679,20 @@ func (s ColumnStatistic) findCommon(entry compactColumnStatistic, target string)
 		return entry.commonCount
 	}
 	vals := s.catalog.common[entry.commonBase : entry.commonBase+entry.commonCount]
-	if lo, ok := slices.BinarySearchFunc(vals, target, func(v compactValueFrequency, want string) int {
-		return cmp.Compare(s.catalog.string(v.value), want)
-	}); ok {
-		return uint32(lo)
+	// Manual binary search avoids generic slices.BinarySearchFunc dictionary
+	// dispatch, which causes target (and EqualitySelectivityEstimateBytes's
+	// caller scratch buffer) to escape to the heap.
+	lo, hi := 0, len(vals)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		switch cmp.Compare(s.catalog.string(vals[mid].value), target) {
+		case -1:
+			lo = mid + 1
+		case 1:
+			hi = mid
+		default:
+			return uint32(mid)
+		}
 	}
 	return entry.commonCount
 }
