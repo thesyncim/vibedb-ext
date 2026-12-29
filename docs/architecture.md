@@ -4,14 +4,18 @@
 
 ## Dependencies
 
-`go.mod` contains only two direct dependencies:
+`go.mod` contains four direct dependencies:
 
+- [`github.com/cespare/xxhash/v2`](https://github.com/cespare/xxhash) (`v2.3.0`)
+  - Computes deterministic 64-bit `QueryID` fingerprints in `statstatements`.
 - [`github.com/thesyncim/vibekit`](https://github.com/thesyncim/vibekit) (`v0.2.0`)
-  - `bytemap.Table[V]` backs both compile-time `Registry` and runtime `Manager` lookup snapshots.
+  - `bytemap.Table[V]` backs compile-time `Registry`, runtime `Manager` lookup snapshots, and `statstatements.MergeStatements` deduplication maps.
   - `textscan.Lower` performs branch-free ASCII case folding for mixed-case function and extension lookups.
   - `bufpoison.Fill` overwrites reused byte scratch buffers under `-race` or `-tags bufpoison`.
 - [`github.com/thesyncim/vibemem`](https://github.com/thesyncim/vibemem) (`v0.1.2`)
   - Exposes optional off-heap working buffer management via `NewOffHeapAllocator`, `AcquireScratch`, and `Manager.SetAllocator` / `Manager.AcquireScratch` with OS RSS reclamation and optional `-tags memguard` guard-page protection.
+- `golang.org/x/sys` (`v0.47.0`)
+  - `cpu.CacheLinePad` prevents false sharing across shards in `statstatements.Registry`.
 
 ## Copy-on-Write Snapshot Registry and Manager
 
@@ -65,3 +69,12 @@ Vector distance and norm kernels dispatch between pure-Go scalar implementations
 ## Error Model
 
 `Error` (`errors.go`) pairs a 5-character PostgreSQL SQLSTATE code (`SQLState()`) with a human-readable message, optional hint, and wrapped sentinel error (`Unwrap()`) for `errors.Is` / `errors.As`.
+
+## `statstatements` Subpackage
+
+Package `github.com/thesyncim/vibedb-ext/statstatements` provides standalone SQL statement statistics, live session activity tracking, and cluster-wide aggregation with zero dependency on the root `ext` package:
+
+- **SQL Normalizer (`normalize.go`)**: single-pass lexical scanner into a caller/stack `[512]byte` buffer (`normalizeSQLInto`) capped at `MaxNormalizedQueryBytes` (4096). Strips `--` and nested `/* ... */` comments, normalizes literals/booleans/params (`'...'`, `E'...'`, `B'...'`, `X'...'`, `N'...'`, `U&'...'`, `$$...$$`, signed/unsigned/hex/scientific numbers, `TRUE`/`FALSE`, `$1`, `?`) into sequential placeholders (`$1`, `$2`, ...), collapses `IN (...)` constant lists while preserving subqueries, preserves double-quoted identifiers and `::` casts, and hashes via `xxhash.Sum64`.
+- **RCU Sharded Registry (`registry.go`)**: allocates 64 cache-line-padded shards (`NumShards = 64`) when `maxStatements >= 64` (or 1 shard for exact global LRU in small-capacity configs). Each shard maintains an `atomic.Pointer[statSnapTable]` open-addressed table for wait-free, zero-allocation warm hits, lock-free atomic counters and 16-bucket latency histograms (`LatencyBucketBoundsUS`), per-entry Welford mean/`M2` updates, and second-chance LRU eviction on cold inserts.
+- **Activity Tracker (`activity.go`)**: open-addressed hash table keyed by PID with backward-shift deletion (`Remove`), guarded by `sync.RWMutex`. `ActivitySnapshot` computes live `TxAgeMs` and `QueryAgeMs` and sorts longest-running sessions first.
+- **Cluster Aggregation (`cluster.go`, `//go:build !noext`)**: `MergeStatements` deduplicates `(QueryID, DBName, UserName)` using `bytemap.Table[uint32]` and combines `(n, mean, M2)` with Chan's parallel Welford algorithm (reconstructing `M2` from `StdDevExecTimeNs` if omitted over JSON). `ClusterAggregator` fans out non-recursive HTTP queries (`/debug/v1/stat_statements?cluster=false&limit=0`, `/debug/v1/stat_activity?cluster=false`, `POST /debug/v1/stat_statements/reset?cluster=false`) with `DefaultPeerTimeout` (3s) and a 16 MiB per-peer response cap, reporting partial node failures in `NodeErrors`.

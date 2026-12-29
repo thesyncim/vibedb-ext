@@ -128,3 +128,43 @@ Package `ext` (`import ext "github.com/thesyncim/vibedb-ext"`).
 - `Error` struct with `Code`, `Message`, `Hint`, `Err`, `Error()`, `Unwrap()`, `SQLState()`
 - SQLSTATE constants: `SQLStateFeatureNotSupported` (`0A000`), `SQLStateUndefinedFile` (`58P01`), `SQLStateDuplicateObject` (`42710`), `SQLStateUndefinedObject` (`42704`), `SQLStateDependentObjects` (`2BP01`), `SQLStateInvalidParamValue` (`22023`), `SQLStateDataException` (`22000`), `SQLStateInvalidTextRepr` (`22P02`)
 - Sentinel errors: `ErrExtensionNotAvailable`, `ErrExtensionExists`, `ErrExtensionNotFound`, `ErrDependentExtensions`, `ErrDependencyCycle`, `ErrInvalidExtensionVersion`, `ErrInvalidExtensionName`, `ErrInvalidArgument`, `ErrDimensionMismatch`, `ErrFunctionNotFound`
+
+## Package `statstatements`
+
+`import "github.com/thesyncim/vibedb-ext/statstatements"`
+
+### Normalization
+- `const MaxNormalizedQueryBytes = 4096`
+- `NormalizeSQL(sql string) (string, uint64)`
+- `QueryID(normalized string) uint64`
+
+### Registry and Snapshots
+- `const DefaultMaxStatements = 5000`, `const NumShards = 64`
+- `var LatencyBucketBoundsUS`, `const LatencyBucketCount`
+- `SortOrder`: `SortByTotalTime`, `SortByMeanTime`, `SortByCalls`, `SortByRows`, `SortByErrors`, `SortByMaxTime`
+- `ParseSortOrder(raw string) (SortOrder, error)`
+- Types: `Observation`, `StatementStat`, `SnapshotOptions`, `RegistrySummary`
+- `NewRegistry(maxStatements int) *Registry`
+- `(*Registry).MaxStatements() int`
+- `(*Registry).Record(obs Observation) uint64`
+- `(*Registry).RecordQuery(dbName, userName, sql string, d time.Duration, rows int64, err error) uint64`
+- `(*Registry).Snapshot(opts SnapshotOptions) []StatementStat`
+- `(*Registry).SummarySnapshot() RegistrySummary`
+- `(*Registry).Reset()`
+
+### Live Session Activity
+- Types: `ActivityEntry`, `ActivityProvider`, `ActivityProviderFunc`, `ActivityTracker`
+- `NewActivityTracker(node string) *ActivityTracker`
+- `(*ActivityTracker).Upsert(entry ActivityEntry)`
+- `(*ActivityTracker).Remove(pid int64)`
+- `(*ActivityTracker).ActivitySnapshot(ctx context.Context) ([]ActivityEntry, error)`
+
+### Cluster Aggregation (`!noext`)
+- `const DefaultPeerTimeout = 3 * time.Second`
+- `MergeStatements(snapshots [][]StatementStat, opts SnapshotOptions) []StatementStat`
+- `MergeActivity(snapshots [][]ActivityEntry) []ActivityEntry`
+- Types: `ClusterAggregatorConfig`, `ClusterStatementsResult`, `ClusterActivityResult`, `ClusterAggregator`
+- `NewClusterAggregator(cfg ClusterAggregatorConfig) *ClusterAggregator`
+- `(*ClusterAggregator).CollectStatements(ctx context.Context, opts SnapshotOptions) ClusterStatementsResult`
+- `(*ClusterAggregator).CollectActivity(ctx context.Context) ClusterActivityResult`
+- `(*ClusterAggregator).ResetCluster(ctx context.Context) map[string]string`

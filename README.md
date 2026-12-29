@@ -3,15 +3,15 @@
 Pure-Go PostgreSQL-compatible extension pack extracted from [VibeDB](https://github.com/thesyncim/vibedb), built on [`vibekit`](https://github.com/thesyncim/vibekit) and [`vibemem`](https://github.com/thesyncim/vibemem).
 
 - **Zero CGO**, **zero `"unsafe"` imports**, **zero `vibedb` dependency**
-- **Two direct dependencies**: `github.com/thesyncim/vibekit v0.2.0` (`bytemap`, `textscan`, `bufpoison`) and `github.com/thesyncim/vibemem v0.1.2` (optional off-heap scratch allocator)
-- **Zero-allocation hot paths**: lock-free copy-on-write snapshot dispatch (`managerSlot` packed `uint64` in `bytemap.Table`) and bounded scratch pools
+- **Four direct dependencies**: `github.com/cespare/xxhash/v2 v2.3.0`, `github.com/thesyncim/vibekit v0.2.0` (`bytemap`, `textscan`, `bufpoison`), `github.com/thesyncim/vibemem v0.1.2` (optional off-heap scratch allocator), and `golang.org/x/sys v0.47.0` (`cpu.CacheLinePad`)
+- **Zero-allocation hot paths**: lock-free copy-on-write snapshot dispatch (`managerSlot` packed `uint64` in `bytemap.Table`), bounded scratch pools, and RCU-sharded `statstatements.Registry`
 - **Go 1.27 SIMD**: optional `GOEXPERIMENT=simd` acceleration via `simd/archsimd` on `amd64` (AVX2, exiting via `archsimd.ClearAVXUpperBits()`) and `arm64` (NEON), with pure-Go scalar fallbacks everywhere else
 - **Host-decoupled hooks**: `colbert_maxsim` and `pg_stat_statements` integrate cleanly via small callbacks/interfaces
 
 ## Install
 
 ```bash
-go get github.com/thesyncim/vibedb-ext@v0.1.0
+go get github.com/thesyncim/vibedb-ext@v0.2.0
 ```
 
 Requires Go 1.27 or newer.
@@ -72,6 +72,19 @@ func main() {
 - **ColBERT MaxSim**: `colbert_maxsim` runs a built-in pure-Go scalar kernel by default; hosts can install a SIMD kernel via `ext.SetColBERTMaxSimFunc(fn)`. Pass `-tags nocolbert` to disable it.
 - **`pg_stat_statements`**: implement `ext.StatStatementsProvider` (`Snapshot` and `Reset`) and bind it with `m.SetStatStatementsProvider(p)`, or register a lazy default with `ext.SetStatStatementsFactory(fn)`.
 - **Off-heap scratch buffers**: construct a `vibemem.Allocator` with `ext.NewOffHeapAllocator(opts...)`, bind it with `m.SetAllocator(alloc)`, and acquire leases via `m.AcquireScratch(size)` (inherited across `m.Clone()`).
+
+## Subpackages
+
+### `github.com/thesyncim/vibedb-ext/statstatements`
+
+Standalone, bounded, lock-sharded SQL execution statistics (`pg_stat_statements`), live session activity tracking (`pg_stat_activity`), and exact cluster-wide aggregation:
+
+- **`NormalizeSQL`**: lexical SQL fingerprinting (comments, strings, dollar-quoted literals, numbers, booleans, positional params, `IN (...)` constant lists) with deterministic 64-bit `xxhash` `QueryID` and zero heap allocations on stack-sized buffers.
+- **`Registry`**: 64 cache-line-padded shards (`golang.org/x/sys/cpu.CacheLinePad`) with wait-free RCU snapshot lookups, atomic latency histograms, online Welford mean/stddev tracking, and second-chance LRU eviction (exact global LRU when capacity `< 64`).
+- **`ActivityTracker`**: thread-safe open-addressed session table implementing `ActivityProvider`, deriving live `TxAgeMs`/`QueryAgeMs` and ordering longest-running transactions first.
+- **`MergeStatements` / `MergeActivity` / `ClusterAggregator`**: Chan's parallel Welford merge for exact combined mean/stddev across nodes, plus concurrent HTTP fan-out and cluster reset (`!noext` build tag).
+
+See [Architecture](docs/architecture.md#statstatements-subpackage) and [API Reference](docs/api.md#package-statstatements) for details.
 
 ## Benchmarks
 

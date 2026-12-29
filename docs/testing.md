@@ -20,15 +20,16 @@ Note: `TestZeroAllocHotPaths` skips its strict allocation assertions when built 
 | --- | --- |
 | `GOEXPERIMENT=simd` | Enables Go 1.27 `simd/archsimd` vector kernels on `amd64` (AVX2) and `arm64` (NEON) |
 | `nocolbert` | Replaces `colbert_maxsim` with a stub returning `ErrInvalidArgument` |
+| `noext` | Excludes `statstatements/cluster.go` HTTP cluster aggregation |
 | `bufpoison` | Enables `vibekit/bufpoison.Fill` (`0xDB`) on reused byte scratch buffers without `-race` |
 | `race` | Automatically enables `bufpoison` and skips strict zero-alloc assertions in tests |
 
 ## Runnable Examples
 
-`example_test.go` covers `Manager.EvalScalar`, `Similarity`, `ParseDateRange`, `AppendToChar`, and `L2DistanceF32`:
+`example_test.go` covers `Manager.EvalScalar`, `Similarity`, `ParseDateRange`, `AppendToChar`, and `L2DistanceF32`. `statstatements/example_test.go` covers `NormalizeSQL`, `Registry`, `MergeStatements`, and `ActivityTracker`:
 
 ```bash
-go test -v -run '^Example' .
+go test -v -run '^Example' ./...
 ```
 
 ## Fuzz Targets
@@ -55,10 +56,13 @@ GOOS=windows GOARCH=386 go build ./...
 GOOS=windows GOARCH=amd64 go build ./...
 ```
 
+Additional local verification targets: `windows/arm64` and `darwin/arm64`.
+
 ## Benchmarks
 
-Reproduce the Apple M4 Max benchmark table reported in [README.md](../README.md):
+Reproduce the Apple M4 Max benchmark table reported in [README.md](../README.md), and benchmark `statstatements` hot paths:
 
 ```bash
 GOEXPERIMENT=simd go test -run='^$' -bench='.' -benchtime=250ms -benchmem .
+go test -run='^$' -bench='.' -benchtime=250ms -benchmem ./statstatements
 ```
