@@ -273,3 +273,9 @@ Package `ext` (`import ext "github.com/thesyncim/vibedb-ext"`).
 `import "github.com/thesyncim/vibedb-ext/planner"`
 
 Extracted verbatim from `vibedb/planner` (33 production files, zero `vibedb` dependencies, zero CGO, zero `unsafe`). Covers query plan representation, storage/index access path selection, predicate/projection analysis, cardinality estimation, and hypergraph DPccp join-order cost-based optimization.
+
+## Package `sql`
+
+`import "github.com/thesyncim/vibedb-ext/sql"`
+
+Extracted verbatim from `vibedb/sql` (80 production files, zero `vibedb` dependencies, zero CGO; `parser_read_reuse.go` uses compile-time `unsafe.Sizeof` only). Covers the PostgreSQL-compatible SQL lexer, parser, AST, expression/date/time literal parsing, DDL/DML/query normalization, and prepared-statement reuse accounting.

@@ -2,8 +2,8 @@
 
 Pure-Go PostgreSQL-compatible extension pack extracted from [VibeDB](https://github.com/thesyncim/vibedb), built on [`vibekit`](https://github.com/thesyncim/vibekit), [`vibemem`](https://github.com/thesyncim/vibemem), [`vibevec`](https://github.com/thesyncim/vibevec), [`vibetin`](https://github.com/thesyncim/vibetin), [`vibegraph`](https://github.com/thesyncim/vibegraph), [`vibejson`](https://github.com/thesyncim/vibejson), and [`vibedb-corpus`](https://github.com/thesyncim/vibedb-corpus).
 
-- **Zero CGO**, **zero `"unsafe"` imports**, **zero `vibedb` dependency**
-- **Owned-module dependency set**: stdlib, `github.com/cespare/xxhash/v2 v2.3.0`, `golang.org/x/sys v0.51.0`, and `thesyncim/*` modules (`vibekit v0.5.0`, `vibemem v0.3.0`, `vibevec v0.2.0`, `vibetin v0.1.0`, `vibegraph v0.2.0`, `vibejson v0.11.1`, `vibedb-corpus v0.2.0`; transitive `github.com/pierrec/lz4/v4 v4.1.28 // indirect`)
+- **Zero CGO**, **zero `unsafe` pointer conversions** (`sql/parser_read_reuse.go` uses compile-time `unsafe.Sizeof` only for retention accounting), **zero `vibedb` dependency**
+- **Owned-module dependency set**: stdlib, `github.com/cespare/xxhash/v2 v2.3.0`, `golang.org/x/sys v0.51.0`, and `thesyncim/*` modules (`vibekit v0.5.0`, `vibemem v0.3.0`, `vibevec v0.2.0`, `vibetin v0.1.0`, `vibegraph v0.2.0`, `vibejson v0.11.1`, `vibeexpr v0.3.0`, `vibedb-corpus v0.2.0`; transitive `github.com/pierrec/lz4/v4 v4.1.28 // indirect`)
 - **Zero-allocation hot paths**: lock-free copy-on-write snapshot dispatch (`managerSlot` packed `uint64` in `bytemap.Table`), bounded scratch pools, and RCU-sharded `statstatements.Registry`
 - **Go 1.27 SIMD**: optional `GOEXPERIMENT=simd` acceleration via `simd/archsimd` on `amd64` (AVX2, exiting via `archsimd.ClearAVXUpperBits()`) and `arm64` (NEON), with pure-Go scalar fallbacks everywhere else
 - **Host-decoupled hooks**: `colbert_maxsim` and `pg_stat_statements` integrate cleanly via small callbacks/interfaces
@@ -137,7 +137,13 @@ Pure-Go streaming PostgreSQL 16/17 `pg_dump` toolkit (`stdlib` + `vibekit/textsc
 Zero-`vibedb`-dependency query planning, index/storage selection, predicate/projection analysis, and hypergraph DPccp join-order cost-based optimizer (33 production files, 14 test files) extracted from `vibedb/planner`:
 
 - Uses only stdlib, `github.com/cespare/xxhash/v2`, `vibejson`, `vibejson/x/{byteview,jsoncmp}`, `vibekit/crc32c`, and `vibemem/memlife` (zero `unsafe`, zero CGO).
-- `lane31k_planner_sql_bench_test.go` remains in `vibedb` until `sql/` is extracted.
+
+### `github.com/thesyncim/vibedb-ext/sql`
+
+Standalone SQL lexer, parser, AST, normalizer, and prepared-statement front end (80 production files, 107 test files) extracted from `vibedb/sql`:
+
+- Uses only stdlib, `vibeexpr/{pginput,sqldatetime}`, `vibejson/x/byteview`, `vibekit/{sequence,textscan}`, and `vibemem/memlife` (zero CGO; `parser_read_reuse.go` uses compile-time `unsafe.Sizeof` only for retention accounting).
+- `fuzz_jsonb_window_test.go` remains in `vibedb` because it imports `vibedb/query`.
 
 See [Architecture](docs/architecture.md#statstatements-subpackage) and [API Reference](docs/api.md#package-statstatements) for details.
 

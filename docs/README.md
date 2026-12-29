@@ -1,6 +1,6 @@
 # Documentation
 
-Documentation for `github.com/thesyncim/vibedb-ext` (root package `ext` and subpackages `statstatements`, `multimodal`, `extops`, `indexcodec`, `alloctest`, `benchalloc`, `benchstats`, `loopbackport`, `sqloracle`, `tpch`, `benchcorpus`, `pgdump`, and `planner`), a pure-Go, zero-CGO, zero-`unsafe` PostgreSQL-compatible extension pack built on owned `thesyncim/*` modules (`vibekit`, `vibemem`, `vibevec`, `vibetin`, `vibegraph`, `vibejson`, and `vibedb-corpus`).
+Documentation for `github.com/thesyncim/vibedb-ext` (root package `ext` and subpackages `statstatements`, `multimodal`, `extops`, `indexcodec`, `alloctest`, `benchalloc`, `benchstats`, `loopbackport`, `sqloracle`, `tpch`, `benchcorpus`, `pgdump`, `planner`, and `sql`), a pure-Go, zero-CGO PostgreSQL-compatible extension pack built on owned `thesyncim/*` modules (`vibekit`, `vibemem`, `vibevec`, `vibetin`, `vibegraph`, `vibejson`, `vibeexpr`, and `vibedb-corpus`).
 
 - [Project Overview](../README.md) — extension matrix, `statstatements` subpackage, quickstart, and measured benchmarks
 - [Architecture](architecture.md) — copy-on-write snapshot lookup, packed `managerSlot`, zero-alloc scratch pooling, SIMD vector dispatch, host hooks, and `statstatements` RCU design
