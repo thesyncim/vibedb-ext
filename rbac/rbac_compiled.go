@@ -1,0 +1,648 @@
+package rbac
+
+import (
+	"fmt"
+	"slices"
+	"time"
+
+	sqlast "github.com/thesyncim/vibedb-ext/sql"
+	"github.com/thesyncim/vibejson/x/byteview"
+	"github.com/thesyncim/vibekit/bytemap"
+	"github.com/thesyncim/vibemem/memlife"
+)
+
+func (k RBACObjectKind) byteTag() byte {
+	switch k {
+	case RBACObjectTable:
+		return 1
+	case RBACObjectSchema:
+		return 2
+	case RBACObjectSequence:
+		return 3
+	case RBACObjectDatabase:
+		return 4
+	default:
+		return 0
+	}
+}
+
+func encodeRBACObjKey(buf []byte, kind RBACObjectKind, name string) []byte {
+	n := 1 + len(name)
+	var out []byte
+	if n <= len(buf) {
+		out = buf[:n]
+	} else {
+		out = make([]byte, n)
+	}
+	out[0] = kind.byteTag()
+	copy(out[1:], name)
+	return out
+}
+
+type compiledRoleEntry struct {
+	role        RBACRole
+	tablePrivs  bytemap.Table[uint8]
+	objectPrivs bytemap.Table[uint8]
+	memberOf    bytemap.Set
+}
+
+// CompiledRBAC is an immutable, pre-flattened privilege evaluation index built
+// from an RBACCatalogSnapshot. Readers evaluate checks lock-free in O(1).
+// CompileOptions configures optional host callbacks for CompileRBACWithOptions.
+type CompileOptions struct {
+	// IsVirtualTable reports whether a relation name is a read-only virtual
+	// catalog/statistics table (e.g. pg_catalog.pg_roles) accessible with
+	// SELECT without explicit grants.
+	IsVirtualTable func(name string) bool
+}
+
+type CompiledRBAC struct {
+	snapshot       RBACCatalogSnapshot
+	roles          bytemap.Table[compiledRoleEntry]
+	publicTable    bytemap.Table[uint8]
+	publicObj      bytemap.Table[uint8]
+	isVirtualTable func(name string) bool
+}
+
+func addDirectGrant(dst *bytemap.Table[*bytemap.Table[uint8]], grantee, obj []byte, priv uint8) {
+	m, _ := dst.Get(grantee)
+	if m == nil {
+		m = &bytemap.Table[uint8]{}
+		dst.Put(grantee, m)
+	}
+	if ptr, ok := m.GetPtr(obj); ok {
+		*ptr |= priv
+	} else {
+		m.Put(obj, priv)
+	}
+}
+
+func mergeGrantTable(dst, src *bytemap.Table[uint8]) {
+	if src == nil || src.Len() == 0 {
+		return
+	}
+	src.Iterate(func(k []byte, v uint8) bool {
+		if ptr, ok := dst.GetPtr(k); ok {
+			*ptr |= v
+		} else {
+			dst.Put(k, v)
+		}
+		return true
+	})
+}
+
+func collectCompiledRoleClosure(dst *bytemap.Set, stack *[]string, roleByName *bytemap.Table[*RBACRole], parents []string, requireInherit bool) {
+	s := (*stack)[:0]
+	for _, p := range parents {
+		if dst.Add(byteview.Bytes(p)) {
+			s = append(s, p)
+		}
+	}
+	for len(s) > 0 {
+		cur := s[len(s)-1]
+		s = s[:len(s)-1]
+		pm, _ := roleByName.Get(byteview.Bytes(cur))
+		if pm == nil || (requireInherit && !pm.Inherit) {
+			continue
+		}
+		for _, gp := range pm.MemberOf {
+			if dst.Add(byteview.Bytes(gp)) {
+				s = append(s, gp)
+			}
+		}
+	}
+	*stack = s
+}
+
+func mergeCompiledRoleGrants(dst *bytemap.Table[uint8], direct *bytemap.Table[*bytemap.Table[uint8]], pub *bytemap.Table[uint8], roleBytes []byte, inherited *bytemap.Set) {
+	total := 0
+	if pub != nil {
+		total += pub.Len()
+	}
+	self, _ := direct.Get(roleBytes)
+	if self != nil {
+		total += self.Len()
+	}
+	inherited.Iterate(func(parent []byte) bool {
+		if m, _ := direct.Get(parent); m != nil {
+			total += m.Len()
+		}
+		return true
+	})
+	if total == 0 {
+		return
+	}
+	dst.Reserve(total)
+	mergeGrantTable(dst, pub)
+	mergeGrantTable(dst, self)
+	inherited.Iterate(func(parent []byte) bool {
+		if m, _ := direct.Get(parent); m != nil {
+			mergeGrantTable(dst, m)
+		}
+		return true
+	})
+}
+
+// CompileRBAC compiles snap into an immutable CompiledRBAC index.
+func CompileRBAC(snap RBACCatalogSnapshot) *CompiledRBAC {
+	return CompileRBACWithOptions(snap, CompileOptions{})
+}
+
+// CompileRBACWithOptions compiles snap into an immutable CompiledRBAC index
+// configured with opts.
+func CompileRBACWithOptions(snap RBACCatalogSnapshot, opts CompileOptions) *CompiledRBAC {
+	cp := snap.Clone()
+	cp.Normalize()
+	c := &CompiledRBAC{
+		snapshot:       cp,
+		isVirtualTable: opts.IsVirtualTable,
+	}
+	c.roles.Reserve(len(cp.Roles))
+	// Index direct grants by grantee.
+	var directTable bytemap.Table[*bytemap.Table[uint8]]
+	var directObj bytemap.Table[*bytemap.Table[uint8]]
+	directTable.Reserve(len(cp.Roles) + 1)
+	directObj.Reserve(len(cp.Roles) + 1)
+	var objKeyBuf [64]byte
+	for _, g := range cp.Grants {
+		if g.Privileges == 0 {
+			continue
+		}
+		granteeBytes := byteview.Bytes(g.Grantee)
+		if g.ObjectKind == RBACObjectTable {
+			addDirectGrant(&directTable, granteeBytes, byteview.Bytes(g.ObjectName), g.Privileges)
+		}
+		addDirectGrant(&directObj, granteeBytes, encodeRBACObjKey(objKeyBuf[:], g.ObjectKind, g.ObjectName), g.Privileges)
+	}
+	pubTblPtr, _ := directTable.Get(byteview.Bytes(sqlast.PublicRole))
+	if pubTblPtr != nil {
+		c.publicTable = *pubTblPtr
+	}
+	pubObjPtr, _ := directObj.Get(byteview.Bytes(sqlast.PublicRole))
+	if pubObjPtr != nil {
+		c.publicObj = *pubObjPtr
+	}
+
+	var roleByName bytemap.Table[*RBACRole]
+	roleByName.Reserve(len(cp.Roles))
+	for i := range cp.Roles {
+		roleByName.Put(byteview.Bytes(cp.Roles[i].Name), &cp.Roles[i])
+	}
+
+	var inheritedFrom bytemap.Set
+	var stack []string
+	for i := range cp.Roles {
+		r := cp.Roles[i]
+		entry := compiledRoleEntry{role: r}
+		// Full transitive membership closure for SET ROLE authorization.
+		if len(r.MemberOf) != 0 {
+			entry.memberOf.Reserve(len(r.MemberOf))
+			collectCompiledRoleClosure(&entry.memberOf, &stack, &roleByName, r.MemberOf, false)
+		}
+		// Inheritable ancestor closure (follows edges only through roles with Inherit == true).
+		inheritedFrom.Reset()
+		if r.Inherit && len(r.MemberOf) != 0 {
+			collectCompiledRoleClosure(&inheritedFrom, &stack, &roleByName, r.MemberOf, true)
+		}
+		if !r.Superuser {
+			roleBytes := byteview.Bytes(r.Name)
+			mergeCompiledRoleGrants(&entry.tablePrivs, &directTable, pubTblPtr, roleBytes, &inheritedFrom)
+			mergeCompiledRoleGrants(&entry.objectPrivs, &directObj, pubObjPtr, roleBytes, &inheritedFrom)
+		}
+		c.roles.Put(byteview.Bytes(r.Name), entry)
+	}
+	return c
+}
+
+// Generation returns the CAS generation of this compiled snapshot.
+func (c *CompiledRBAC) Generation() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.snapshot.Generation
+}
+
+// HasRoles reports whether at least one role is defined in this snapshot.
+func (c *CompiledRBAC) HasRoles() bool {
+	return c != nil && c.roles.Len() > 0
+}
+
+// Snapshot returns a deep copy of the underlying RBACCatalogSnapshot.
+func (c *CompiledRBAC) Snapshot() RBACCatalogSnapshot {
+	if c == nil {
+		return RBACCatalogSnapshot{}
+	}
+	return c.snapshot.Clone()
+}
+
+// Role looks up a role definition by exact name.
+func (c *CompiledRBAC) Role(name string) (RBACRole, bool) {
+	if c == nil {
+		return RBACRole{}, false
+	}
+	e, ok := c.roles.GetPtr(byteview.Bytes(name))
+	if !ok {
+		return RBACRole{}, false
+	}
+	return e.role.Clone(), true
+}
+
+// CanAuthenticate reports whether name is an active LOGIN role with a stored
+// SCRAM-SHA-256 verifier that has not expired as of now.
+func (c *CompiledRBAC) CanAuthenticate(name string, now time.Time) (string, bool) {
+	if c == nil || name == "" {
+		return "", false
+	}
+	e, ok := c.roles.GetPtr(byteview.Bytes(name))
+	if !ok || !e.role.CanLogin || e.role.PasswordHash == "" {
+		return "", false
+	}
+	if e.role.ValidUntil != nil && now.After(*e.role.ValidUntil) {
+		return "", false
+	}
+	return e.role.PasswordHash, true
+}
+
+// CheckTablePrivilege verifies that role holds all privilege bits in need on table.
+func (c *CompiledRBAC) CheckTablePrivilege(role, table string, need uint8) error {
+	if role == "" || need == 0 {
+		return nil
+	}
+	if need == uint8(sqlast.PrivSelect) && c != nil && c.isVirtualTable != nil && c.isVirtualTable(table) {
+		return nil
+	}
+	if c == nil {
+		return permissionDeniedError(role, table, need)
+	}
+	entry, ok := c.roles.GetPtr(byteview.Bytes(role))
+	if !ok {
+		return permissionDeniedError(role, table, need)
+	}
+	if entry.role.Superuser {
+		return nil
+	}
+	if privs, ok := entry.tablePrivs.Get(byteview.Bytes(table)); ok && privs&need == need {
+		return nil
+	}
+	return permissionDeniedError(role, table, need)
+}
+
+// CheckObjectPrivilege verifies that role holds need on (kind, name).
+func (c *CompiledRBAC) CheckObjectPrivilege(role string, kind RBACObjectKind, name string, need uint8) error {
+	if role == "" || need == 0 {
+		return nil
+	}
+	if kind == RBACObjectTable {
+		return c.CheckTablePrivilege(role, name, need)
+	}
+	if c == nil {
+		return permissionDeniedError(role, name, need)
+	}
+	entry, ok := c.roles.GetPtr(byteview.Bytes(role))
+	if !ok {
+		return permissionDeniedError(role, name, need)
+	}
+	if entry.role.Superuser {
+		return nil
+	}
+	var keyBuf [64]byte
+	if privs, ok := entry.objectPrivs.Get(encodeRBACObjKey(keyBuf[:], kind, name)); ok && privs&need == need {
+		return nil
+	}
+	return permissionDeniedError(role, name, need)
+}
+
+// CheckSuperuser verifies that role is "" (default admin) or a SUPERUSER role.
+func (c *CompiledRBAC) CheckSuperuser(role, action string) error {
+	if role == "" {
+		return nil
+	}
+	if c == nil {
+		return superuserDeniedError(role, action)
+	}
+	entry, ok := c.roles.GetPtr(byteview.Bytes(role))
+	if !ok || !entry.role.Superuser {
+		return superuserDeniedError(role, action)
+	}
+	return nil
+}
+
+// CheckRoleAdmin verifies whether role may manage SQL roles (CREATE/ALTER/DROP ROLE).
+// Superusers may manage any role; CREATEROLE roles may manage non-superuser roles.
+func (c *CompiledRBAC) CheckRoleAdmin(role string, touchesSuperuser bool, action string) error {
+	if role == "" {
+		return nil
+	}
+	if c == nil {
+		return superuserDeniedError(role, action)
+	}
+	entry, ok := c.roles.GetPtr(byteview.Bytes(role))
+	if !ok {
+		return superuserDeniedError(role, action)
+	}
+	if entry.role.Superuser {
+		return nil
+	}
+	if entry.role.CreateRole && !touchesSuperuser {
+		return nil
+	}
+	return superuserDeniedError(role, action)
+}
+
+// CanSetRole checks whether a session with (activeRole, loginRole) may execute
+// SET ROLE target.
+func (c *CompiledRBAC) CanSetRole(activeRole, loginRole, target string) error {
+	if c == nil {
+		return fmt.Errorf("%w: %q", ErrRoleNotFound, target)
+	}
+	if !c.roles.Has(byteview.Bytes(target)) {
+		return fmt.Errorf("%w: %q", ErrRoleNotFound, target)
+	}
+	if activeRole == "" || activeRole == target {
+		return nil
+	}
+	if loginRole != "" && target == loginRole {
+		return nil
+	}
+	curEntry, ok := c.roles.GetPtr(byteview.Bytes(activeRole))
+	if !ok {
+		return &PermissionDeniedError{
+			Detail: fmt.Sprintf("active role %q no longer exists", activeRole),
+		}
+	}
+	if curEntry.role.Superuser {
+		return nil
+	}
+	if curEntry.memberOf.Has(byteview.Bytes(target)) {
+		return nil
+	}
+	return &PermissionDeniedError{
+		Detail: fmt.Sprintf("role %q is not a member of role %q", activeRole, target),
+	}
+}
+
+// RoleInfos returns sorted RoleInfo entries suitable for pg_catalog.pg_roles
+// and psql \du.
+func (c *CompiledRBAC) RoleInfos() []RoleInfo {
+	if c == nil || len(c.snapshot.Roles) == 0 {
+		return nil
+	}
+	oids := newOIDAllocator()
+	out := make([]RoleInfo, 0, len(c.snapshot.Roles))
+	for _, r := range c.snapshot.Roles {
+		validUntil := ""
+		if r.ValidUntil != nil {
+			validUntil = r.ValidUntil.UTC().Format(time.RFC3339)
+		}
+		out = append(out, RoleInfo{
+			OID:         oids.oidFor("role:" + r.Name),
+			Name:        r.Name,
+			Superuser:   r.Superuser,
+			Inherit:     r.Inherit,
+			CreateRole:  r.CreateRole,
+			CreateDB:    r.CreateDB,
+			CanLogin:    r.CanLogin,
+			Replication: r.Replication,
+			BypassRLS:   r.BypassRLS,
+			ConnLimit:   r.ConnLimit,
+			HasPassword: r.PasswordHash != "",
+			ValidUntil:  validUntil,
+			MemberOf:    slices.Clone(r.MemberOf),
+		})
+	}
+	return out
+}
+
+// RBACRequirement is one coalesced (relation, privilege bitmask) check
+// extracted from a parsed SQL statement.
+type RBACRequirement struct {
+	Table string
+	Priv  uint8
+}
+
+// StatementRBACPlan summarizes the privilege requirements of a parsed SQL statement.
+type StatementRBACPlan struct {
+	Checks        []RBACRequirement
+	Superuser     bool
+	RoleAdmin     bool
+	TouchSuper    bool
+	Action        string
+	IsRBACControl bool
+	// WritesInWith is set when a WITH clause holds an INSERT, UPDATE or DELETE.
+	WritesInWith bool
+}
+
+// IsRBACStatementKind reports whether kind is an RBAC or role/setting control statement.
+func IsRBACStatementKind(kind sqlast.Kind) bool {
+	switch kind {
+	case sqlast.KindCreateRole, sqlast.KindAlterRole, sqlast.KindDropRole,
+		sqlast.KindGrant, sqlast.KindRevoke,
+		sqlast.KindSetRole, sqlast.KindResetRole, sqlast.KindAlterSetting:
+		return true
+	default:
+		return false
+	}
+}
+
+type stmtRBACCollector struct {
+	checks         []RBACRequirement
+	superuser      bool
+	action         string
+	isVirtualTable func(string) bool
+}
+
+func (c *stmtRBACCollector) addRequirement(table string, priv sqlast.TablePrivilege) {
+	if table == "" || priv == 0 {
+		return
+	}
+	if priv == sqlast.PrivSelect && c.isVirtualTable != nil && c.isVirtualTable(table) {
+		return
+	}
+	mask := uint8(priv)
+	for i := range c.checks {
+		if c.checks[i].Table == table {
+			c.checks[i].Priv |= mask
+			return
+		}
+	}
+	c.checks = append(c.checks, RBACRequirement{Table: table, Priv: mask})
+}
+
+type rbacSelectVisitor struct {
+	collector *stmtRBACCollector
+	target    string
+	own       [2]*sqlast.SelectStmt
+	fn        func(*sqlast.SelectStmt) error
+}
+
+var rbacSelectVisitorPool = memlife.NewPool[rbacSelectVisitor](func() *rbacSelectVisitor {
+	v := &rbacSelectVisitor{}
+	v.fn = v.visit
+	return v
+}, func(v *rbacSelectVisitor) bool {
+	v.collector, v.target, v.own = nil, "", [2]*sqlast.SelectStmt{}
+	return true
+})
+
+func (v *rbacSelectVisitor) visit(q *sqlast.SelectStmt) error {
+	covered := q == v.own[0] || q == v.own[1]
+	for i := range q.From {
+		ref := &q.From[i]
+		if ref.Kind != sqlast.RelationTable {
+			continue
+		}
+		if covered && ref.Name == v.target {
+			covered = false
+			continue
+		}
+		v.collector.addRequirement(ref.Name, sqlast.PrivSelect)
+	}
+	return nil
+}
+
+func (c *stmtRBACCollector) populate(tree *sqlast.Statement) {
+	if tree == nil {
+		return
+	}
+	var target string
+	var own [2]*sqlast.SelectStmt
+	switch tree.Kind {
+	case sqlast.KindSelect:
+	case sqlast.KindInsert:
+		if ins := tree.Insert; ins != nil {
+			priv := sqlast.PrivInsert
+			if ins.OnConflictUpdate != nil {
+				priv |= sqlast.PrivUpdate
+			}
+			c.addRequirement(ins.Table, priv)
+			target, own[0] = ins.Table, ins.Returning
+		}
+	case sqlast.KindUpdate:
+		if up := tree.Update; up != nil {
+			c.addRequirement(up.Table, sqlast.PrivUpdate)
+			target, own = up.Table, [2]*sqlast.SelectStmt{up.Filter, up.Returning}
+		}
+	case sqlast.KindDelete:
+		if del := tree.Delete; del != nil {
+			c.addRequirement(del.Table, sqlast.PrivDelete)
+			target, own = del.Table, [2]*sqlast.SelectStmt{del.Filter, del.Returning}
+		}
+	case sqlast.KindMerge:
+		if m := tree.Merge; m != nil {
+			var priv sqlast.TablePrivilege
+			for i := range m.Clauses {
+				switch m.Clauses[i].Action {
+				case sqlast.MergeActionInsert:
+					priv |= sqlast.PrivInsert
+				case sqlast.MergeActionUpdate:
+					priv |= sqlast.PrivUpdate
+				case sqlast.MergeActionDelete:
+					priv |= sqlast.PrivDelete
+				default:
+					priv |= sqlast.PrivSelect
+				}
+			}
+			c.addRequirement(m.TargetTable, priv)
+			c.addRequirement(m.SourceTable, sqlast.PrivSelect)
+			target, own[0] = m.TargetTable, m.Returning
+		}
+	case sqlast.KindTruncate:
+		if tree.Truncate != nil {
+			if len(tree.Truncate.Tables) > 0 {
+				for _, tbl := range tree.Truncate.Tables {
+					c.addRequirement(tbl, sqlast.PrivTruncate)
+				}
+			} else if tree.Truncate.Table != "" {
+				c.addRequirement(tree.Truncate.Table, sqlast.PrivTruncate)
+			}
+		}
+	case sqlast.KindAlterTable:
+		if tree.AlterTable != nil && tree.AlterTable.Action == sqlast.AlterOwnerTo {
+			return
+		}
+		c.superuser = true
+		c.action = tree.Kind.String()
+	case sqlast.KindAlterSequence:
+		if tree.AlterSequence != nil && tree.AlterSequence.HasOwnerTo {
+			return
+		}
+		c.superuser = true
+		c.action = tree.Kind.String()
+	case sqlast.KindSavepoint, sqlast.KindReleaseSavepoint, sqlast.KindRollbackToSavepoint,
+		sqlast.KindSetRole, sqlast.KindResetRole, sqlast.KindSetConfig, sqlast.KindAlterSetting,
+		sqlast.KindComment, sqlast.KindAlterOwner,
+		sqlast.KindCall, sqlast.KindDo, sqlast.KindFetch, sqlast.KindCloseCursor,
+		sqlast.KindDeclareCursor, sqlast.KindMove, sqlast.KindPrepare, sqlast.KindExecute, sqlast.KindDeallocate:
+	default:
+		c.superuser = true
+		c.action = tree.Kind.String()
+	}
+	if target != "" && sqlast.ReadsTarget(tree) {
+		c.addRequirement(target, sqlast.PrivSelect)
+	}
+	v := rbacSelectVisitorPool.Get()
+	v.collector, v.target, v.own = c, target, own
+	err := sqlast.WalkStatementSelects(tree, v.fn)
+	rbacSelectVisitorPool.Put(v)
+	if err != nil {
+		c.superuser = true
+		c.action = "an expression without a privilege check"
+	}
+}
+
+// ExtractStatementRBAC computes the RBAC privilege requirements of tree from
+// the authored AST (before view expansion so GRANT SELECT ON view works).
+func ExtractStatementRBAC(tree *sqlast.Statement) StatementRBACPlan {
+	return ExtractStatementRBACWithVirtualCheck(tree, nil)
+}
+
+// ExtractStatementRBACWithVirtualCheck computes the RBAC privilege requirements
+// of tree, skipping SELECT checks for relations where isVirtualTable returns true.
+func ExtractStatementRBACWithVirtualCheck(tree *sqlast.Statement, isVirtualTable func(string) bool) StatementRBACPlan {
+	var plan StatementRBACPlan
+	if tree == nil {
+		return plan
+	}
+	if IsRBACStatementKind(tree.Kind) {
+		plan.IsRBACControl = true
+	}
+	c := stmtRBACCollector{isVirtualTable: isVirtualTable}
+	c.populate(tree)
+	_ = sqlast.WalkStatementSelects(tree, func(q *sqlast.SelectStmt) error {
+		if q.With == nil {
+			return nil
+		}
+		for i := range q.With.CTEs {
+			text := q.With.CTEs[i].MutationSQL
+			if text == "" {
+				continue
+			}
+			plan.WritesInWith = true
+			sub, err := sqlast.ParseStatement(text)
+			if err != nil {
+				c.superuser, c.action = true, "WITH"
+				continue
+			}
+			c.populate(sub)
+		}
+		return nil
+	})
+	plan.Checks = c.checks
+	plan.Superuser = c.superuser
+	plan.Action = c.action
+	switch tree.Kind {
+	case sqlast.KindCreateRole:
+		plan.RoleAdmin = true
+		if tree.CreateRole != nil && tree.CreateRole.Superuser {
+			plan.TouchSuper = true
+		}
+	case sqlast.KindAlterRole:
+		plan.RoleAdmin = true
+		if tree.AlterRole != nil && tree.AlterRole.HasSuperuser {
+			plan.TouchSuper = true
+		}
+	case sqlast.KindDropRole:
+		plan.RoleAdmin = true
+	}
+	return plan
+}

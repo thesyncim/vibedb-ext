@@ -159,6 +159,23 @@ Zero-`store`, zero-`sql`, zero-new-dependency subsystems extracted from `vibedb/
 - **`github.com/thesyncim/vibedb-ext/filespill`**: bounded temporary-file run `Manager`, quota/cancel-enforced streaming writers, length-prefixed binary framing (`FrameReader`, `WriteFrame`), fail-closed `Decoder`, generic `ReduceRuns`, and `TakeSpan` (`vibekit/bytemap`, `vibejson/x/byteview`).
 - **`github.com/thesyncim/vibedb-ext/fixpoint`**: `ApplyKernel` (CROSS/OUTER APPLY + memoization cache) and semi-naive `RecursiveFixpoint` (UNION ALL/DISTINCT with iteration/row/byte limits, `vibejson/x/byteview`).
 
+### `github.com/thesyncim/vibedb-ext/cbo`
+
+Pure cost-based optimizer engine extracted from `vibedb/query` (`cbo*.go`, `physical_plan_ir.go`) with zero `vibedb` imports:
+
+- **Selectivity & access/join costing**: `OpenCBOStatsFromVSB1`, `CBOSelectivity`, `CBOSelectivityAND`, `CBOSelectivityANDWithFD`, `CBOSelectivityOR`, `ChooseAccessPath`, `ChooseAccessPathWithFD`, `ChooseJoinStrategy` over `vibecodec/vcs1` and `vibecodec/vsb1`.
+- **Functional-dependency (VFD1) & BSI1/Roaring exact cardinality**: `FDGraph`, `PushEqPredicateViaVFD1`, `FilterVFD1EqViaDictAInto`, `EliminateRedundantFKJoins`, `BSITableIndex.EstimateExactCardinality`, `SOTACBOScratch` over `vibecodec/vdf1`, `vibedb-corpus/postings`, and `vibekit/pagechecksum`.
+- **Join graph, DPsub/greedy ordering & PhysicalPlan IR**: `AnalyzeJoinGraphSOTA`, `AnalyzeSelectJoinGraph`, `SOTAStatementPlan.PlanFromSelect`, `OptimizeJoinOrder`, `OptimizeJoinOrderSOTA`, `BuildLEOPredShape`, `BuildSingleTablePlan`, `BuildTwoWayJoinPlan`, `PhysicalPlan` (fixed-capacity, pointer-free, `0 B/op` warm).
+
+### `github.com/thesyncim/vibedb-ext/rbac`
+
+Pure SQL role-based access control (RBAC) engine extracted from `vibedb/sql/driver` (`rbac*.go`) with zero `vibedb` imports:
+
+- **Catalog snapshot & SHA-256 framed codec**: `RBACCatalogSnapshot`, `RBACRole`, `RBACGrant`, `RBACDefaultPrivilege`, `RBACObjectKind`, `EncodeCheckedRBACSnapshot`, `DecodeCheckedRBACSnapshot`, and `RoleMeta` (`AppendRoleMeta`, `DecodeRoleMeta`) backed by `vibejson` and `vibekit/settings`.
+- **Transitive grant compiler & AST privilege extraction**: `CompileRBAC`, `CompileRBACWithOptions`, `CompiledRBAC` (O(1), `0 allocs/op` warm privilege lookup, `NOINHERIT`, `PUBLIC`, `CanSetRole`, `CanAuthenticate`, `CheckRoleAdmin`, `RoleInfos`), `ExtractStatementRBAC`, `ExtractStatementRBACWithVirtualCheck`, `IsRBACStatementKind`.
+- **Copy-on-write DDL mutations & SCRAM-SHA-256**: `ApplyCreateRole`, `ApplyAlterRole`, `ApplyDropRole`, `ApplyGrant`, `ApplyRevoke`, `ApplyRemoveObjectGrants`, `ApplyRenameObjectGrants`, `HashSCRAMSHA256`, `FormatSCRAMSHA256`, `ParseSCRAMSHA256`, `NormalizeSCRAMPassword`, `ParseValidUntil`.
+- **CAS persistence stores**: `RBACStore`, `MemoryRBACStore`, and crash-safe cross-process `FileRBACStore` using `vibekit/filelock` and `vibekit/pageio`.
+
 See [Architecture](docs/architecture.md#statstatements-subpackage) and [API Reference](docs/api.md#package-statstatements) for details.
 
 ## Benchmarks

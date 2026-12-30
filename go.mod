@@ -4,12 +4,13 @@ go 1.27
 
 require (
 	github.com/cespare/xxhash/v2 v2.3.0
-	github.com/thesyncim/vibedb-corpus v0.2.0
+	github.com/thesyncim/vibecodec v0.9.2
+	github.com/thesyncim/vibedb-corpus v0.3.1
 	github.com/thesyncim/vibeexpr v0.3.0
 	github.com/thesyncim/vibegraph v0.2.0
-	github.com/thesyncim/vibejson v0.11.1
-	github.com/thesyncim/vibekit v0.5.0
-	github.com/thesyncim/vibemem v0.3.0
+	github.com/thesyncim/vibejson v0.12.0
+	github.com/thesyncim/vibekit v0.9.2
+	github.com/thesyncim/vibemem v0.4.0
 	github.com/thesyncim/vibetin v0.1.0
 	github.com/thesyncim/vibevec v0.2.0
 	golang.org/x/sys v0.51.0
