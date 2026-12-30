@@ -115,7 +115,7 @@ func (r *State) evalDateTimeFunc(
 		if err != nil {
 			return ScalarValue{}, err
 		}
-		if name != "date_trunc" {
+		if name != "date_trunc" && argIdx[1] >= 0 && int(argIdx[1]) < len(r.Nodes) {
 			if argType := r.Nodes[argIdx[1]].SQLType; argType == sqlast.SQLTypeTime || argType == sqlast.SQLTypeTimeTZ {
 				return evalExtractTime(field, tsStr, argType == sqlast.SQLTypeTimeTZ, arena)
 			}

@@ -100,4 +100,16 @@ func TestTimeCastAndArithmetic(t *testing.T) {
 	} else if se, ok := err.(interface{ SQLState() string }); !ok || se.SQLState() != "22008" {
 		t.Fatalf("err = %v, want 22008", err)
 	}
+
+	// Empty Nodes slice must not panic on extract(timestamp).
+	bare := &State{
+		Values: []ScalarValue{
+			{Value: Scalar{Kind: KindString, SVal: "MONTH"}},
+			{Value: Scalar{Kind: KindString, SVal: "2026-12-26T19:19:28Z"}},
+		},
+	}
+	res, err := bare.evalDateTimeFunc("extract", []int32{0, 1}, 2, &arena)
+	if err != nil || !res.Value.IsInt || res.Value.IVal != 12 {
+		t.Fatalf("bare extract(MONTH) = (%+v, %v), want 12", res.Value, err)
+	}
 }

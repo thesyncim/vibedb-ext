@@ -248,25 +248,27 @@ func (r *State) evalBinaryNode(
 	}
 	if (node.Op == sqlast.ScalarAdd || node.Op == sqlast.ScalarSubtract) &&
 		left.Value.Kind == KindString && right.Value.Kind == KindString {
-		lt, rt := r.Nodes[node.Left].SQLType, r.Nodes[node.Right].SQLType
-		if node.Op == sqlast.ScalarAdd && lt == sqlast.SQLTypeTime && rt == sqlast.SQLTypeTime {
-			return ScalarValue{}, &timeOperatorError{
-				pos:  node.Pos,
-				code: "42725",
-				msg:  "operator is not unique: time without time zone + time without time zone",
-				hint: "Could not choose a best candidate operator. You might need to add explicit type casts.",
+		if node.Left >= 0 && int(node.Left) < len(r.Nodes) && node.Right >= 0 && int(node.Right) < len(r.Nodes) {
+			lt, rt := r.Nodes[node.Left].SQLType, r.Nodes[node.Right].SQLType
+			if node.Op == sqlast.ScalarAdd && lt == sqlast.SQLTypeTime && rt == sqlast.SQLTypeTime {
+				return ScalarValue{}, &timeOperatorError{
+					pos:  node.Pos,
+					code: "42725",
+					msg:  "operator is not unique: time without time zone + time without time zone",
+					hint: "Could not choose a best candidate operator. You might need to add explicit type casts.",
+				}
 			}
-		}
-		if lt == sqlast.SQLTypeTimeTZ && rt == sqlast.SQLTypeTimeTZ {
-			op := "+"
-			if node.Op == sqlast.ScalarSubtract {
-				op = "-"
-			}
-			return ScalarValue{}, &timeOperatorError{
-				pos:  node.Pos,
-				code: "42883",
-				msg:  "operator does not exist: time with time zone " + op + " time with time zone",
-				hint: "No operator matches the given name and argument types. You might need to add explicit type casts.",
+			if lt == sqlast.SQLTypeTimeTZ && rt == sqlast.SQLTypeTimeTZ {
+				op := "+"
+				if node.Op == sqlast.ScalarSubtract {
+					op = "-"
+				}
+				return ScalarValue{}, &timeOperatorError{
+					pos:  node.Pos,
+					code: "42883",
+					msg:  "operator does not exist: time with time zone " + op + " time with time zone",
+					hint: "No operator matches the given name and argument types. You might need to add explicit type casts.",
+				}
 			}
 		}
 		if r.Nodes[node.Left].IsInterval && r.Nodes[node.Right].IsInterval {
