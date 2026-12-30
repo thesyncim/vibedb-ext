@@ -974,8 +974,11 @@ func funcType(name string) SQLType {
 		"lpad", "rpad", "left", "right", "substr", "substring", "replace",
 		"repeat", "reverse", "translate", "split_part", "regexp_replace",
 		"regexp_substr", "concat", "concat_ws", "md5", "chr", "to_char",
+		"getdatabaseencoding",
 		"json_extract_path_text", "jsonb_extract_path_text":
 		return SQLTypeText
+	case "float4send", "float8send":
+		return SQLTypeBytea
 	case "json_extract_path":
 		return SQLTypeJSON
 	case "jsonb_extract_path":

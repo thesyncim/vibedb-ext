@@ -19,8 +19,8 @@ var scalarFuncNames = [...]string{
 	"current_schema", "current_schemas", "current_setting", "current_time", "current_timestamp", "current_user",
 	"currval", "date_trunc", "daterange", "daterange_contains_date", "daterange_contains_range",
 	"daterange_overlaps", "digest", "dmetaphone", "dmetaphone_alt", "erf", "erfc", "exp",
-	"extract", "floor", "format_type", "gamma", "gen_random_bytes", "gen_random_uuid",
-	"gen_salt", "gcd", "graph_cost", "graph_distance", "graph_edges", "graph_node_count",
+	"extract", "float4send", "float8send", "floor", "format_type", "gamma", "gen_random_bytes", "gen_random_uuid",
+	"gen_salt", "gcd", "getdatabaseencoding", "graph_cost", "graph_distance", "graph_edges", "graph_node_count",
 	"graph_path", "graph_reachable", "hmac", "immutable_unaccent", "initcap",
 	"inner_product", "isempty", "json_array_length", "json_build_array", "json_build_object",
 	"json_extract_path", "json_extract_path_text", "json_set", "json_strip_nulls", "json_typeof",
@@ -401,6 +401,18 @@ func (p *Parser) parseBuiltinScalarFunc(name string, ctx scalarExprContext) (*Sc
 			return nil, err
 		}
 		return nil, p.errAt(head.pos, "pg_input_is_valid requires 2 arguments")
+	}
+	if (name == "float4send" || name == "float8send") && len(args) != 1 {
+		if err := p.expect(tokRParen, "')' after function arguments"); err != nil {
+			return nil, err
+		}
+		return nil, p.errAt(head.pos, name+" requires 1 argument")
+	}
+	if name == "getdatabaseencoding" && len(args) != 0 {
+		if err := p.expect(tokRParen, "')' after function arguments"); err != nil {
+			return nil, err
+		}
+		return nil, p.errAt(head.pos, "getdatabaseencoding requires 0 arguments")
 	}
 	return p.finishScalarFunc(name, head.pos, args...)
 }
