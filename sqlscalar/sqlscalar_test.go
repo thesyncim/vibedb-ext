@@ -378,6 +378,192 @@ func TestZeroAllocWarm(t *testing.T) {
 	}
 }
 
+type testScalarHost struct {
+	tsMatchCalls int
+	tsMatchOK    bool
+	scoreRow     int
+	subRow       int
+	condRow      int
+	reenter      func(ctx *EvalCtx) error
+	afterReenter int
+}
+
+func (h *testScalarHost) IsExtOrCustomFunc(string) bool { return false }
+func (h *testScalarHost) EvalExtOrCustomFunc(*State, string, []int32, *[]byte) (ScalarValue, error) {
+	return ScalarValue{}, ErrScalarType
+}
+func (h *testScalarHost) IsPGCryptoEnabled() bool { return false }
+func (h *testScalarHost) EvalDateRangeBoundIfRange(string, bool, *[]byte) (ScalarValue, bool) {
+	return ScalarValue{}, false
+}
+func (h *testScalarHost) EvalDateRangeOverlaps(string, string) (bool, bool) { return false, false }
+func (h *testScalarHost) ExtScalarFuncValueType(string) (ValueType, bool)   { return TypeAny, false }
+func (h *testScalarHost) IsBuiltinSQLStringFunc(string) bool                { return false }
+func (h *testScalarHost) GraphValue(*State, string, []int32, *[]byte, *qcell.IntermediateBudget, *int64) (ScalarValue, error) {
+	return ScalarValue{}, ErrScalarType
+}
+func (h *testScalarHost) EvalScore(ctx *EvalCtx, _ *Node) (ScalarValue, error) {
+	h.scoreRow = ctx.Row
+	return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: int64(ctx.Row + 1)}}, nil
+}
+func (h *testScalarHost) EvalSubquery(ctx *EvalCtx, _ *Node) (ScalarValue, error) {
+	h.subRow = ctx.Row
+	if h.reenter != nil {
+		if err := h.reenter(ctx); err != nil {
+			return ScalarValue{}, err
+		}
+		h.afterReenter = ctx.Row
+	}
+	return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: int64(ctx.Row + 10)}}, nil
+}
+func (h *testScalarHost) EvalConditional(ctx *EvalCtx, _ *Node) (ScalarValue, error) {
+	h.condRow = ctx.Row
+	return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: int64(ctx.Row + 100)}}, nil
+}
+func (h *testScalarHost) EvalArrayQuant(*State, *Predicate, Scalar) Tri { return TriUnknown }
+func (h *testScalarHost) CompareSQLPathScalarsSemantic(SemanticOrder, int, Scalar, Op, Scalar) (Tri, error) {
+	return TriUnknown, ErrScalarType
+}
+func (h *testScalarHost) EvalBinaryExt(_ *State, node *Node, left, right ScalarValue, _ *[]byte) (ScalarValue, bool, error) {
+	if node.Op == sqlast.ScalarTSMatch {
+		h.tsMatchCalls++
+		if !h.tsMatchOK {
+			return ScalarValue{}, false, nil
+		}
+		return ScalarValue{Value: Scalar{Kind: KindBool, BVal: left.Value.SVal == right.Value.SVal}}, true, nil
+	}
+	return ScalarValue{}, false, nil
+}
+
+func TestTSMatchForwardsToHost(t *testing.T) {
+	var host testScalarHost
+	host.tsMatchOK = true
+	st := State{
+		Nodes: []Node{
+			{Kind: NodeLiteral, Bound: Scalar{Kind: KindString, SVal: "hello"}},
+			{Kind: NodeLiteral, Bound: Scalar{Kind: KindString, SVal: "hello"}},
+			{Kind: NodeBinary, Op: sqlast.ScalarTSMatch, Left: 0, Right: 1},
+		},
+		Host:      &host,
+		EvalArena: make([]byte, 0, 64),
+	}
+	var deps DependencySource = sliceDeps{}
+	if err := st.EvalNodes(deps, 0, 0, 3, &st.EvalArena, nil, nil, nil, nil); err != nil {
+		t.Fatalf("TSMatch with Host failed: %v", err)
+	}
+	if host.tsMatchCalls != 1 || st.Values[2].Value.Kind != KindBool || !st.Values[2].Value.BVal {
+		t.Fatalf("TSMatch got calls=%d val=%+v", host.tsMatchCalls, st.Values[2].Value)
+	}
+
+	// Host returning ok=false falls back to ErrScalarType.
+	host.tsMatchOK = false
+	if err := st.EvalNodes(deps, 0, 0, 3, &st.EvalArena, nil, nil, nil, nil); !errors.Is(err, ErrScalarType) {
+		t.Fatalf("expected ErrScalarType when EvalBinaryExt returns false, got %v", err)
+	}
+
+	// nil Host returns ErrScalarType.
+	st.Host = nil
+	if err := st.EvalNodes(deps, 0, 0, 3, &st.EvalArena, nil, nil, nil, nil); !errors.Is(err, ErrScalarType) {
+		t.Fatalf("expected ErrScalarType with nil Host, got %v", err)
+	}
+}
+
+func TestEvalCtxZeroAllocAndReentrancy(t *testing.T) {
+	var host testScalarHost
+	// Nodes:
+	//   0: NodeScore
+	//   1: NodeSubquery
+	//   2: NodeConditional (Skip: 3)
+	//   3: NodeCase (Skip: 6) -> arm 0 checks pred 0 (node 5 > node 4), returns node 4
+	//   4: literal(42)
+	//   5: literal(50)
+	//   6: NodePredicate (Left: 0, Skip: 7)
+	st := State{
+		Nodes: []Node{
+			{Kind: NodeScore},
+			{Kind: NodeSubquery},
+			{Kind: NodeConditional, Skip: 3},
+			{Kind: NodeCase, CaseIndex: 0, Skip: 6},
+			{Kind: NodeLiteral, Bound: Scalar{Kind: KindNumber, IsInt: true, IVal: 42}},
+			{Kind: NodeLiteral, Bound: Scalar{Kind: KindNumber, IsInt: true, IVal: 50}},
+			{Kind: NodePredicate, Left: 0, Skip: 7},
+		},
+		Predicates: []Predicate{
+			{Kind: sqlast.ExprCompare, Op: sqlast.CmpOp(Gt), Left: 5, Right: 4, Start: 4, End: 6},
+		},
+		Cases: []Case{
+			{
+				ArmStart: 0,
+				ArmCount: 1,
+				Fallback: CaseRange{Start: 4, End: 5, Root: 4},
+				Domain:   CaseDomainNumber,
+			},
+		},
+		CaseArms: []CaseArm{
+			{
+				Condition: 0,
+				Result:    CaseRange{Start: 4, End: 5, Root: 4},
+				ResultDom: CaseDomainNumber,
+			},
+		},
+		Values:    make([]ScalarValue, 7),
+		EvalArena: make([]byte, 0, 256),
+		Host:      &host,
+	}
+	var deps DependencySource = sliceDeps{}
+
+	// Verify re-entrant EvalNodes restores the outer EvalCtx.
+	var inner State
+	inner.Nodes = []Node{{Kind: NodeScore}}
+	inner.Host = &testScalarHost{}
+	host.reenter = func(ctx *EvalCtx) error {
+		return inner.EvalNodes(deps, 9, 0, 1, ctx.Arena, ctx.Budget, ctx.Intermediate, ctx.Charge, ctx.Cancel)
+	}
+	if err := st.EvalNodes(deps, 3, 0, 7, &st.EvalArena, nil, nil, nil, nil); err != nil {
+		t.Fatalf("reentrant EvalNodes: %v", err)
+	}
+	if host.scoreRow != 3 || host.subRow != 3 || host.condRow != 3 || host.afterReenter != 3 {
+		t.Fatalf("row mismatch: score=%d sub=%d cond=%d afterReenter=%d",
+			host.scoreRow, host.subRow, host.condRow, host.afterReenter)
+	}
+	if st.Values[3].Value.IVal != 42 || !st.Values[6].Value.BVal {
+		t.Fatalf("case=%+v pred=%+v", st.Values[3].Value, st.Values[6].Value)
+	}
+
+	// Self-reentrancy on the SAME State must also restore outer EvalCtx.
+	nested := false
+	host.reenter = func(ctx *EvalCtx) error {
+		if nested {
+			return nil
+		}
+		nested = true
+		return st.EvalNodes(deps, 7, 0, 1, ctx.Arena, ctx.Budget, ctx.Intermediate, ctx.Charge, ctx.Cancel)
+	}
+	if err := st.EvalNodes(deps, 4, 0, 7, &st.EvalArena, nil, nil, nil, nil); err != nil {
+		t.Fatalf("self-reentrant EvalNodes: %v", err)
+	}
+	if host.afterReenter != 4 || host.condRow != 4 {
+		t.Fatalf("outer EvalCtx not restored after self-reentrancy: afterReenter=%d condRow=%d",
+			host.afterReenter, host.condRow)
+	}
+
+	host.reenter = nil
+	if raceEnabled {
+		t.Skip("allocation assertions disabled under -race")
+	}
+	if err := st.EvalNodes(deps, 1, 0, 7, &st.EvalArena, nil, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if allocs := testing.AllocsPerRun(200, func() {
+		st.ResetEvalArena()
+		if err := st.EvalNodes(deps, 1, 0, 7, &st.EvalArena, nil, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("EvalCtx node kinds allocs = %v, want 0", allocs)
+	}
+}
+
 func TestConcurrentRegexpAndState(t *testing.T) {
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {

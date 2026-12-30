@@ -334,6 +334,8 @@ type ScalarValue struct {
 }
 
 // EvalCtx holds per-row transient evaluation state and resource bounds.
+// State reuses a single EvalCtx instance across nodes in EvalNodes, so Host
+// callbacks must not retain the pointer past the call.
 type EvalCtx struct {
 	Deps         DependencySource
 	Row          int
@@ -355,6 +357,7 @@ type State struct {
 	Values       []ScalarValue
 	OutputValues []ScalarValue
 	EvalArena    []byte
+	evalCtx      EvalCtx
 	Decimal      Decimal
 	Replay       bool
 	Clock        Clock
@@ -459,6 +462,7 @@ func (s *State) ClearValues() {
 	}
 	clear(s.Values)
 	clear(s.OutputValues)
+	s.evalCtx = EvalCtx{}
 }
 
 func checkedAddInt64(a, b int64) (int64, bool) { return filterterm.AddInt64(a, b) }

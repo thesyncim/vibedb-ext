@@ -21,11 +21,22 @@ func (r *State) evalNodes(
 	cancel *qcell.CancelFlag,
 ) error {
 	r.Values = resizeSlice(r.Values, len(r.Nodes))
+	prevCtx := r.evalCtx
+	r.evalCtx = EvalCtx{
+		Deps:         deps,
+		Row:          row,
+		Arena:        arena,
+		Budget:       budget,
+		Intermediate: intermediate,
+		Charge:       intermediateCharge,
+		Cancel:       cancel,
+	}
+	var err error
 	checkCancel := cancel != nil
 	for i := start; i < end; i++ {
 		if checkCancel {
-			if err := cancel.Checkpoint(i - start); err != nil {
-				return err
+			if err = cancel.Checkpoint(i - start); err != nil {
+				break
 			}
 		}
 		write := i
@@ -41,69 +52,61 @@ func (r *State) evalNodes(
 			}
 			value.Value = scalarFromResultCell(cell, arena)
 		case NodeScore:
-			var err error
 			if r.Host == nil {
-				return fmt.Errorf("%w: SCORE() requires Host", ErrScalarType)
+				err = fmt.Errorf("%w: SCORE() requires Host", ErrScalarType)
+				break
 			}
-			scoreCtx := EvalCtx{Deps: deps, Row: row, Arena: arena, Budget: budget, Intermediate: intermediate, Charge: intermediateCharge, Cancel: cancel}
-			value, err = r.Host.EvalScore(&scoreCtx, node)
+			value, err = r.Host.EvalScore(&r.evalCtx, node)
 			if err != nil {
-				return err
+				break
 			}
 		case NodeFunc:
-			var err error
 			value, err = r.evalFunc(node, arena, intermediate, intermediateCharge, cancel)
 			if err != nil {
-				return err
+				break
 			}
 		case NodeLiteral:
 			value.Value = node.Bound
 		case NodeNull:
 			value.Value = Scalar{Kind: KindNull}
 		case NodeUnary:
-			var err error
 			value, err = r.evalUnaryNode(node, arena, budget)
 			if err != nil {
-				return err
+				break
 			}
 		case NodeBinary:
-			var err error
 			value, err = r.evalBinaryNode(node, arena, budget, intermediate, intermediateCharge)
 			if err != nil {
-				return err
+				break
 			}
 		case NodeCast:
 			left := r.Values[node.Left]
 			if node.Cast != sqlast.ScalarCastNumeric || !node.SQLType.IsInteger() {
 				left.materializeInt(arena)
 			}
-			var err error
 			value, err = r.evalCast(node, left, arena, budget, intermediate, intermediateCharge)
 			if err != nil {
-				return err
+				break
 			}
 		case NodeBoolean:
 			value = r.Values[node.Left]
 			if value.Value.Kind != KindNull && value.Value.Kind != KindBool {
-				return &ScalarTypeError{Pos: node.Pos, Operation: "Boolean predicate", Left: valueTypeOfScalar(value.Value), Right: TypeBool}
+				err = &ScalarTypeError{Pos: node.Pos, Operation: "Boolean predicate", Left: valueTypeOfScalar(value.Value), Right: TypeBool}
+				break
 			}
 		case NodeConditional, NodeCase, NodePredicate:
-			ctx := EvalCtx{
-				Deps: deps, Row: row, Arena: arena, Budget: budget,
-				Intermediate: intermediate, Charge: intermediateCharge, Cancel: cancel,
-			}
-			var err error
 			switch node.Kind {
 			case NodeConditional:
 				if r.Host == nil {
-					return fmt.Errorf("%w: conditional expression requires Host", ErrScalarType)
+					err = fmt.Errorf("%w: conditional expression requires Host", ErrScalarType)
+					break
 				}
-				value, err = r.Host.EvalConditional(&ctx, node)
+				value, err = r.Host.EvalConditional(&r.evalCtx, node)
 			case NodeCase:
-				value, err = r.evalCase(&ctx, node)
+				value, err = r.evalCase(&r.evalCtx, node)
 			default:
 				var truth Tri
-				truth, err = r.evalCasePredicate(&ctx, node.Left)
+				truth, err = r.evalCasePredicate(&r.evalCtx, node.Left)
 				if err == nil {
 					switch truth {
 					case TriTrue:
@@ -116,26 +119,30 @@ func (r *State) evalNodes(
 				}
 			}
 			if err != nil {
-				return err
+				break
 			}
 			if node.Skip <= int32(i) || int(node.Skip) > end {
-				return fmt.Errorf("query: malformed Scalar program skip range")
+				err = fmt.Errorf("query: malformed Scalar program skip range")
+				break
 			}
 			i = int(node.Skip) - 1
 		case NodeSubquery:
-			var err error
 			if r.Host == nil {
-				return fmt.Errorf("%w: scalar subquery requires Host", ErrScalarType)
+				err = fmt.Errorf("%w: scalar subquery requires Host", ErrScalarType)
+				break
 			}
-			subCtx := EvalCtx{Deps: deps, Row: row, Arena: arena, Budget: budget, Intermediate: intermediate, Charge: intermediateCharge, Cancel: cancel}
-			value, err = r.Host.EvalSubquery(&subCtx, node)
+			value, err = r.Host.EvalSubquery(&r.evalCtx, node)
 			if err != nil {
-				return err
+				break
 			}
+		}
+		if err != nil {
+			break
 		}
 		r.Values[write] = value
 	}
-	return nil
+	r.evalCtx = prevCtx
+	return err
 }
 
 func (r *State) evalUnaryNode(node *Node, arena *[]byte, budget *qcell.AggregateBudget) (ScalarValue, error) {
@@ -197,6 +204,11 @@ func (r *State) evalBinaryNode(
 	case sqlast.ScalarSubscript:
 		return evalScalarSubscript(left, right, arena)
 	case sqlast.ScalarTSMatch:
+		if r.Host != nil {
+			if out, ok, err := r.Host.EvalBinaryExt(r, node, left, right, arena); ok {
+				return out, err
+			}
+		}
 		return ScalarValue{}, fmt.Errorf("%w: @@ requires Host", ErrScalarType)
 	case sqlast.ScalarOverlaps:
 		return r.evalScalarOverlaps(left, right)
