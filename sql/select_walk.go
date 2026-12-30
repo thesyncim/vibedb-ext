@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 )
@@ -664,18 +665,24 @@ func (c *CorrelationSpec) bindsFirst() bool {
 	return c != nil && slices.ContainsFunc(c.Bindings, func(b CorrelationBinding) bool { return b.Source <= 0 })
 }
 
+var errNestedReadsTarget = errors.New("nested reads target")
+
+func nestedReadsTargetVisit(q *SelectStmt) error {
+	if q.Correlation.bindsFirst() {
+		return errNestedReadsTarget
+	}
+	for i := range q.From {
+		if q.From[i].Lateral.bindsFirst() {
+			return errNestedReadsTarget
+		}
+	}
+	return nil
+}
+
 // nestedReadsTarget reports whether s, a query inside an expression, may refer
 // to the target of the statement around it.
 func (s *SelectStmt) nestedReadsTarget() bool {
-	found := false
-	err := WalkSelectStatements(s, func(q *SelectStmt) error {
-		found = found || q.Correlation.bindsFirst()
-		for i := range q.From {
-			found = found || q.From[i].Lateral.bindsFirst()
-		}
-		return nil
-	})
-	return found || err != nil
+	return WalkSelectStatements(s, nestedReadsTargetVisit) != nil
 }
 
 // blockWalk walks for AnyTable, which follows every query, or for AnyPath and

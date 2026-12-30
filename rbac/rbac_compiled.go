@@ -446,10 +446,23 @@ func IsRBACStatementKind(kind sqlast.Kind) bool {
 
 type stmtRBACCollector struct {
 	checks         []RBACRequirement
+	scratch        []RBACRequirement
 	superuser      bool
 	action         string
+	writesInWith   bool
 	isVirtualTable func(string) bool
 }
+
+var stmtRBACCollectorPool = memlife.NewPool[stmtRBACCollector](func() *stmtRBACCollector {
+	return &stmtRBACCollector{}
+}, func(c *stmtRBACCollector) bool {
+	c.checks = nil
+	c.superuser = false
+	c.action = ""
+	c.writesInWith = false
+	c.isVirtualTable = nil
+	return true
+})
 
 func (c *stmtRBACCollector) addRequirement(table string, priv sqlast.TablePrivilege) {
 	if table == "" || priv == 0 {
@@ -496,6 +509,40 @@ func (v *rbacSelectVisitor) visit(q *sqlast.SelectStmt) error {
 			continue
 		}
 		v.collector.addRequirement(ref.Name, sqlast.PrivSelect)
+	}
+	return nil
+}
+
+type rbacWithVisitor struct {
+	collector *stmtRBACCollector
+	fn        func(*sqlast.SelectStmt) error
+}
+
+var rbacWithVisitorPool = memlife.NewPool[rbacWithVisitor](func() *rbacWithVisitor {
+	v := &rbacWithVisitor{}
+	v.fn = v.visit
+	return v
+}, func(v *rbacWithVisitor) bool {
+	v.collector = nil
+	return true
+})
+
+func (v *rbacWithVisitor) visit(q *sqlast.SelectStmt) error {
+	if q.With == nil {
+		return nil
+	}
+	for i := range q.With.CTEs {
+		text := q.With.CTEs[i].MutationSQL
+		if text == "" {
+			continue
+		}
+		v.collector.writesInWith = true
+		sub, err := sqlast.ParseStatement(text)
+		if err != nil {
+			v.collector.superuser, v.collector.action = true, "WITH"
+			continue
+		}
+		v.collector.populate(sub)
 	}
 	return nil
 }
@@ -590,6 +637,60 @@ func (c *stmtRBACCollector) populate(tree *sqlast.Statement) {
 	}
 }
 
+func applyStatementRBACFlags(dst *StatementRBACPlan, tree *sqlast.Statement) {
+	if IsRBACStatementKind(tree.Kind) {
+		dst.IsRBACControl = true
+	}
+	switch tree.Kind {
+	case sqlast.KindCreateRole:
+		dst.RoleAdmin = true
+		if tree.CreateRole != nil && tree.CreateRole.Superuser {
+			dst.TouchSuper = true
+		}
+	case sqlast.KindAlterRole:
+		dst.RoleAdmin = true
+		if tree.AlterRole != nil && tree.AlterRole.HasSuperuser {
+			dst.TouchSuper = true
+		}
+	case sqlast.KindDropRole:
+		dst.RoleAdmin = true
+	}
+}
+
+func collectStatementRBAC(c *stmtRBACCollector, tree *sqlast.Statement) {
+	c.populate(tree)
+	wv := rbacWithVisitorPool.Get()
+	wv.collector = c
+	_ = sqlast.WalkStatementSelects(tree, wv.fn)
+	rbacWithVisitorPool.Put(wv)
+}
+
+// PopulateStatementRBACInto computes the RBAC privilege requirements of tree
+// into dst, resetting all fields and reusing dst.Checks[:0]. SELECT checks for
+// relations where isVirtualTable returns true are skipped.
+func PopulateStatementRBACInto(dst *StatementRBACPlan, tree *sqlast.Statement, isVirtualTable func(string) bool) {
+	if dst == nil {
+		return
+	}
+	clear(dst.Checks)
+	checks := dst.Checks[:0]
+	*dst = StatementRBACPlan{Checks: checks}
+	if tree == nil {
+		return
+	}
+	applyStatementRBACFlags(dst, tree)
+	c := stmtRBACCollectorPool.Get()
+	c.checks = checks
+	c.isVirtualTable = isVirtualTable
+	collectStatementRBAC(c, tree)
+	dst.Checks = c.checks
+	dst.Superuser = c.superuser
+	dst.Action = c.action
+	dst.WritesInWith = c.writesInWith
+	c.checks = nil
+	stmtRBACCollectorPool.Put(c)
+}
+
 // ExtractStatementRBAC computes the RBAC privilege requirements of tree from
 // the authored AST (before view expansion so GRANT SELECT ON view works).
 func ExtractStatementRBAC(tree *sqlast.Statement) StatementRBACPlan {
@@ -603,46 +704,24 @@ func ExtractStatementRBACWithVirtualCheck(tree *sqlast.Statement, isVirtualTable
 	if tree == nil {
 		return plan
 	}
-	if IsRBACStatementKind(tree.Kind) {
-		plan.IsRBACControl = true
+	applyStatementRBACFlags(&plan, tree)
+	c := stmtRBACCollectorPool.Get()
+	c.checks = c.scratch[:0]
+	c.isVirtualTable = isVirtualTable
+	collectStatementRBAC(c, tree)
+	if len(c.checks) > 0 {
+		plan.Checks = slices.Clone(c.checks)
 	}
-	c := stmtRBACCollector{isVirtualTable: isVirtualTable}
-	c.populate(tree)
-	_ = sqlast.WalkStatementSelects(tree, func(q *sqlast.SelectStmt) error {
-		if q.With == nil {
-			return nil
-		}
-		for i := range q.With.CTEs {
-			text := q.With.CTEs[i].MutationSQL
-			if text == "" {
-				continue
-			}
-			plan.WritesInWith = true
-			sub, err := sqlast.ParseStatement(text)
-			if err != nil {
-				c.superuser, c.action = true, "WITH"
-				continue
-			}
-			c.populate(sub)
-		}
-		return nil
-	})
-	plan.Checks = c.checks
 	plan.Superuser = c.superuser
 	plan.Action = c.action
-	switch tree.Kind {
-	case sqlast.KindCreateRole:
-		plan.RoleAdmin = true
-		if tree.CreateRole != nil && tree.CreateRole.Superuser {
-			plan.TouchSuper = true
-		}
-	case sqlast.KindAlterRole:
-		plan.RoleAdmin = true
-		if tree.AlterRole != nil && tree.AlterRole.HasSuperuser {
-			plan.TouchSuper = true
-		}
-	case sqlast.KindDropRole:
-		plan.RoleAdmin = true
+	plan.WritesInWith = c.writesInWith
+	clear(c.checks)
+	if cap(c.checks) <= 64 {
+		c.scratch = c.checks[:0]
+	} else {
+		c.scratch = nil
 	}
+	c.checks = nil
+	stmtRBACCollectorPool.Put(c)
 	return plan
 }

@@ -361,6 +361,157 @@ func TestMutationsAndStatementExtraction(t *testing.T) {
 	}
 }
 
+func isTestVirtualTable(name string) bool {
+	return name == "pg_catalog.pg_roles"
+}
+
+func TestPopulateStatementRBACIntoZeroAlloc(t *testing.T) {
+	cases := []struct {
+		name string
+		sql  string
+		want []RBACRequirement
+	}{
+		{
+			name: "select",
+			sql:  "SELECT id FROM orders WHERE id = 1",
+			want: []RBACRequirement{{Table: "orders", Priv: uint8(sqlast.PrivSelect)}},
+		},
+		{
+			name: "insert",
+			sql:  "INSERT INTO orders (id) VALUES (1)",
+			want: []RBACRequirement{{Table: "orders", Priv: uint8(sqlast.PrivInsert)}},
+		},
+		{
+			name: "update",
+			sql:  "UPDATE orders SET id = 2 WHERE id = 1",
+			want: []RBACRequirement{{Table: "orders", Priv: uint8(sqlast.PrivUpdate | sqlast.PrivSelect)}},
+		},
+		{
+			name: "delete",
+			sql:  "DELETE FROM orders WHERE id = 1",
+			want: []RBACRequirement{{Table: "orders", Priv: uint8(sqlast.PrivDelete | sqlast.PrivSelect)}},
+		},
+		{
+			name: "correlated_exists_select",
+			sql:  "SELECT id FROM orders WHERE EXISTS (SELECT 1 FROM items WHERE items.order_id = orders.id)",
+			want: []RBACRequirement{
+				{Table: "orders", Priv: uint8(sqlast.PrivSelect)},
+				{Table: "items", Priv: uint8(sqlast.PrivSelect)},
+			},
+		},
+		{
+			name: "correlated_exists_update",
+			sql:  "UPDATE orders SET id = 2 WHERE EXISTS (SELECT 1 FROM items WHERE items.order_id = orders.id)",
+			want: []RBACRequirement{
+				{Table: "orders", Priv: uint8(sqlast.PrivUpdate | sqlast.PrivSelect)},
+				{Table: "items", Priv: uint8(sqlast.PrivSelect)},
+			},
+		},
+		{
+			name: "correlated_exists_delete",
+			sql:  "DELETE FROM orders WHERE EXISTS (SELECT 1 FROM items WHERE items.order_id = orders.id)",
+			want: []RBACRequirement{
+				{Table: "orders", Priv: uint8(sqlast.PrivDelete | sqlast.PrivSelect)},
+				{Table: "items", Priv: uint8(sqlast.PrivSelect)},
+			},
+		},
+		{
+			name: "with_cte",
+			sql:  "WITH recent AS (SELECT id FROM orders) SELECT r.id FROM recent r JOIN items i ON i.order_id = r.id",
+			want: []RBACRequirement{
+				{Table: "items", Priv: uint8(sqlast.PrivSelect)},
+				{Table: "orders", Priv: uint8(sqlast.PrivSelect)},
+			},
+		},
+	}
+
+	var dst StatementRBACPlan
+	dst.Checks = make([]RBACRequirement, 0, 8)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := sqlast.ParseStatement(tc.sql)
+			if err != nil {
+				t.Fatalf("parse %q: %v", tc.sql, err)
+			}
+			// Mark stale flags to verify full reset on reuse.
+			dst.Superuser = true
+			dst.RoleAdmin = true
+			dst.TouchSuper = true
+			dst.Action = "stale"
+			dst.IsRBACControl = true
+			dst.WritesInWith = true
+
+			PopulateStatementRBACInto(&dst, st, isTestVirtualTable)
+			if dst.Superuser || dst.RoleAdmin || dst.TouchSuper || dst.Action != "" || dst.IsRBACControl || dst.WritesInWith {
+				t.Fatalf("stale flags not cleared: %+v", dst)
+			}
+			if !slices.Equal(dst.Checks, tc.want) {
+				t.Fatalf("checks = %+v, want %+v", dst.Checks, tc.want)
+			}
+
+			if !isRaceDetector() {
+				if allocs := testing.AllocsPerRun(200, func() {
+					PopulateStatementRBACInto(&dst, st, isTestVirtualTable)
+				}); allocs != 0 {
+					t.Fatalf("%s PopulateStatementRBACInto allocs = %.2f, want 0.00", tc.name, allocs)
+				}
+			}
+		})
+	}
+
+	// Nil statement clears destination cleanly with 0 allocs.
+	dst.Superuser = true
+	dst.RoleAdmin = true
+	dst.TouchSuper = true
+	dst.Action = "stale"
+	dst.IsRBACControl = true
+	dst.WritesInWith = true
+	PopulateStatementRBACInto(&dst, nil, isTestVirtualTable)
+	if len(dst.Checks) != 0 || dst.Superuser || dst.RoleAdmin || dst.TouchSuper || dst.Action != "" || dst.IsRBACControl || dst.WritesInWith {
+		t.Fatalf("nil statement did not clear dst: %+v", dst)
+	}
+	if !isRaceDetector() {
+		vSt, err := sqlast.ParseStatement("SELECT * FROM pg_catalog.pg_roles")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if allocs := testing.AllocsPerRun(200, func() {
+			p := ExtractStatementRBACWithVirtualCheck(vSt, isTestVirtualTable)
+			if len(p.Checks) != 0 {
+				panic("unexpected checks")
+			}
+		}); allocs != 0 {
+			t.Fatalf("ExtractStatementRBACWithVirtualCheck (0 checks) allocs = %.2f, want 0.00", allocs)
+		}
+	}
+
+	// Verify data-modifying WITH sets WritesInWith and extracts inner mutation checks,
+	// and subsequent PopulateStatementRBACInto clears WritesInWith cleanly.
+	wSt, err := sqlast.ParseStatement("WITH moved AS (DELETE FROM orders WHERE id = 1 RETURNING id) SELECT id FROM moved")
+	if err != nil {
+		t.Fatalf("parse data-modifying WITH: %v", err)
+	}
+	PopulateStatementRBACInto(&dst, wSt, isTestVirtualTable)
+	if !dst.WritesInWith {
+		t.Fatalf("expected WritesInWith = true, got %+v", dst)
+	}
+	wantWith := []RBACRequirement{{Table: "orders", Priv: uint8(sqlast.PrivDelete | sqlast.PrivSelect)}}
+	if !slices.Equal(dst.Checks, wantWith) {
+		t.Fatalf("data-modifying WITH checks = %+v, want %+v", dst.Checks, wantWith)
+	}
+	extPlan := ExtractStatementRBACWithVirtualCheck(wSt, isTestVirtualTable)
+	if !extPlan.WritesInWith || !slices.Equal(extPlan.Checks, wantWith) {
+		t.Fatalf("ExtractStatementRBACWithVirtualCheck WITH mismatch: %+v", extPlan)
+	}
+	// Mutating extPlan.Checks must not affect pooled scratch slice.
+	extPlan.Checks[0].Table = "mutated"
+	extPlan2 := ExtractStatementRBACWithVirtualCheck(wSt, isTestVirtualTable)
+	if !slices.Equal(extPlan2.Checks, wantWith) {
+		t.Fatalf("ExtractStatementRBACWithVirtualCheck aliased pooled slice: %+v", extPlan2)
+	}
+}
+
 func TestMemoryAndFileRBACStoreCAS(t *testing.T) {
 	ctx := context.Background()
 	mem := NewMemoryRBACStore()
