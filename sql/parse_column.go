@@ -11,6 +11,7 @@ const (
 	colTypeTime
 	colTypeVector
 	colTypeSparseVec
+	colTypeFloat
 )
 
 type colTypeSpec struct {
@@ -31,8 +32,11 @@ var columnTypeSpecs = map[string]colTypeSpec{
 	"NUMERIC": {sqlType: "NUMERIC", modified: "NUMERIC", exact: true}, "DECIMAL": {sqlType: "NUMERIC", modified: "NUMERIC", exact: true},
 	"MONEY":  {sqlType: "NUMERIC", exact: true},
 	"DOUBLE": {sqlType: "DOUBLE PRECISION", flags: colTypeDouble},
-	"FLOAT":  {sqlType: "DOUBLE PRECISION"}, "FLOAT8": {sqlType: "DOUBLE PRECISION"}, "REAL": {sqlType: "DOUBLE PRECISION"}, "FLOAT4": {sqlType: "DOUBLE PRECISION"},
-	"DATE": {sqlType: "DATE"}, "TIME": {sqlType: "TIME", flags: colTypeTime}, "TIMETZ": {sqlType: "TIMETZ"},
+	"FLOAT":  {sqlType: "DOUBLE PRECISION", flags: colTypeFloat},
+	"FLOAT8": {sqlType: "DOUBLE PRECISION"},
+	"REAL":   {sqlType: "REAL"},
+	"FLOAT4": {sqlType: "REAL"},
+	"DATE":   {sqlType: "DATE"}, "TIME": {sqlType: "TIME", flags: colTypeTime}, "TIMETZ": {sqlType: "TIMETZ"},
 	"INTERVAL": {sqlType: "INTERVAL"}, "TIMESTAMP": {sqlType: "TIMESTAMP", flags: colTypeTimestamp},
 	"DATETIME": {sqlType: "TIMESTAMP"}, "TIMESTAMPTZ": {sqlType: "TIMESTAMPTZ"},
 	"UUID": {sqlType: "UUID"}, "BYTEA": {sqlType: "BYTEA"}, "JSON": {sqlType: "JSON"}, "JSONB": {sqlType: "JSONB"},
@@ -314,6 +318,7 @@ func (p *Parser) parseColumnTypeWithSerial() (JSONType, SerialKind, bool, string
 		isTime       bool
 		isVector     bool
 		isSparseVec  bool
+		isFloat      bool
 	)
 	// modified is the type whose length or precision the column keeps:
 	// VARCHAR(n), BPCHAR(n) or NUMERIC(p,s), as they are recorded.
@@ -325,6 +330,7 @@ func (p *Parser) parseColumnTypeWithSerial() (JSONType, SerialKind, bool, string
 		isTime = spec.flags&colTypeTime != 0
 		isVector = spec.flags&colTypeVector != 0
 		isSparseVec = spec.flags&colTypeSparseVec != 0
+		isFloat = spec.flags&colTypeFloat != 0
 	}
 	isTimestampOrTime := isTimestamp || isTime
 	var vectorDim int
@@ -367,6 +373,20 @@ func (p *Parser) parseColumnTypeWithSerial() (JSONType, SerialKind, bool, string
 			var err error
 			if sqlType, err = p.typeModifier(modified, modTok); err != nil {
 				return 0, SerialNone, false, "", 0, err
+			}
+		} else if isFloat {
+			prec, valid := parsePositiveBoundedDim(modTok.text, 53)
+			if !valid {
+				return 0, SerialNone, false, "", 0, newInvalidParameterError(p.lx.src, modTok.pos,
+					"precision for type float must be between 1 and 53")
+			}
+			if p.tok.kind == tokComma {
+				return 0, SerialNone, false, "", 0, newInvalidParameterError(p.lx.src, p.tok.pos, "invalid type modifier")
+			}
+			if prec <= 24 {
+				sqlType = "REAL"
+			} else {
+				sqlType = "DOUBLE PRECISION"
 			}
 		} else if p.tok.kind == tokComma {
 			p.advance()
