@@ -36,7 +36,7 @@ var columnTypeSpecs = map[string]colTypeSpec{
 	"FLOAT8": {sqlType: "DOUBLE PRECISION"},
 	"REAL":   {sqlType: "REAL"},
 	"FLOAT4": {sqlType: "REAL"},
-	"DATE":   {sqlType: "DATE"}, "TIME": {sqlType: "TIME", flags: colTypeTime}, "TIMETZ": {sqlType: "TIMETZ"},
+	"DATE":   {sqlType: "DATE"}, "TIME": {sqlType: "TIME", flags: colTypeTime}, "TIMETZ": {sqlType: "TIMETZ", flags: colTypeTime},
 	"INTERVAL": {sqlType: "INTERVAL"}, "TIMESTAMP": {sqlType: "TIMESTAMP", flags: colTypeTimestamp},
 	"DATETIME": {sqlType: "TIMESTAMP"}, "TIMESTAMPTZ": {sqlType: "TIMESTAMPTZ"},
 	"UUID": {sqlType: "UUID"}, "BYTEA": {sqlType: "BYTEA"}, "JSON": {sqlType: "JSON"}, "JSONB": {sqlType: "JSONB"},
@@ -334,6 +334,8 @@ func (p *Parser) parseColumnTypeWithSerial() (JSONType, SerialKind, bool, string
 	}
 	isTimestampOrTime := isTimestamp || isTime
 	var vectorDim int
+	var timePrec int
+	var hasTimePrec bool
 	p.advance()
 	// Handle standard PostgreSQL multi-word type spellings:
 	// DOUBLE PRECISION, CHARACTER VARYING, BIT VARYING,
@@ -388,6 +390,17 @@ func (p *Parser) parseColumnTypeWithSerial() (JSONType, SerialKind, bool, string
 			} else {
 				sqlType = "DOUBLE PRECISION"
 			}
+		} else if isTime {
+			prec, valid := parseNonNegativeBoundedDim(modTok.text, 6)
+			if !valid {
+				return 0, SerialNone, false, "", 0, newInvalidParameterError(p.lx.src, modTok.pos,
+					"TIME("+modTok.text+") precision must be between 0 and 6")
+			}
+			if p.tok.kind == tokComma {
+				return 0, SerialNone, false, "", 0, newInvalidParameterError(p.lx.src, p.tok.pos, "invalid type modifier")
+			}
+			timePrec = prec
+			hasTimePrec = true
 		} else if p.tok.kind == tokComma {
 			p.advance()
 			if p.tok.kind != tokNumber {
@@ -431,6 +444,14 @@ func (p *Parser) parseColumnTypeWithSerial() (JSONType, SerialKind, bool, string
 		exactNumeric = false
 		sqlType = ""
 		vectorDim = 0
+	}
+	if isTime && hasTimePrec && kind != TypeArray {
+		var buf [16]byte
+		b := append(buf[:0], sqlType...)
+		b = append(b, '(')
+		b = strconv.AppendInt(b, int64(timePrec), 10)
+		b = append(b, ')')
+		sqlType = p.intern(b)
 	}
 	if isVector && vectorDim > 0 {
 		// Keep the dimension with the type, as format_type spells it, so
@@ -520,6 +541,24 @@ func parsePositiveVectorDim(text string) (int, bool) {
 
 func parsePositiveSparseOrVectorDim(text string) (int, bool) {
 	return parsePositiveBoundedDim(text, maxSparseVecDim)
+}
+
+func parseNonNegativeBoundedDim(text string, maxDim int) (int, bool) {
+	if len(text) == 0 || text[0] == '-' {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+		if n > maxDim {
+			return 0, false
+		}
+	}
+	return n, true
 }
 
 func parsePositiveBoundedDim(text string, maxDim int) (int, bool) {

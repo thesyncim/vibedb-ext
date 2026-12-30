@@ -38,6 +38,18 @@ func (e *InputError) SQLState() string { return e.Code }
 // SQLPosition is the literal's byte offset, unless it was a parameter.
 func (e *InputError) SQLPosition() (int, bool) { return e.Pos, e.Pos >= 0 }
 
+type timeArithError struct {
+	pos  int
+	code string
+	msg  string
+	hint string
+}
+
+func (e *timeArithError) Error() string            { return e.msg }
+func (e *timeArithError) SQLState() string         { return e.code }
+func (e *timeArithError) SQLHint() string          { return e.hint }
+func (e *timeArithError) SQLPosition() (int, bool) { return e.pos, e.pos >= 0 }
+
 // CoerceUnknown reads text as type t's PostgreSQL input function does and
 // returns the operand the engine compares stored values of t with: a number,
 // a boolean, or the type's stored spelling. A type without an input function
@@ -602,6 +614,28 @@ func (b *literalBinder) scalar(e *ScalarExpr, base int) {
 		left, right := b.scalarType(e.Left, base), b.scalarType(e.Right, base)
 		switch e.Op {
 		case ScalarAdd, ScalarSubtract, ScalarMultiply, ScalarDivide, ScalarModulo:
+			if e.Op == ScalarAdd && left == SQLTypeTime && right == SQLTypeTime {
+				b.err = &timeArithError{
+					pos:  e.Pos,
+					code: "42725",
+					msg:  "operator is not unique: time without time zone + time without time zone",
+					hint: "Could not choose a best candidate operator. You might need to add explicit type casts.",
+				}
+				return
+			}
+			if (e.Op == ScalarAdd || e.Op == ScalarSubtract) && left == SQLTypeTimeTZ && right == SQLTypeTimeTZ {
+				op := "+"
+				if e.Op == ScalarSubtract {
+					op = "-"
+				}
+				b.err = &timeArithError{
+					pos:  e.Pos,
+					code: "42883",
+					msg:  "operator does not exist: time with time zone " + op + " time with time zone",
+					hint: "No operator matches the given name and argument types. You might need to add explicit type casts.",
+				}
+				return
+			}
 			if left.IsNumeric() && right == SQLTypeUnknown {
 				b.literal(e.Right, left, base)
 			} else if right.IsNumeric() && left == SQLTypeUnknown {
@@ -840,6 +874,8 @@ func (b *literalBinder) funcType(e *ScalarExpr, base int) SQLType {
 		return SQLTypeFloat8
 	case "extract":
 		return SQLTypeNumeric
+	case "date_part":
+		return SQLTypeFloat8
 	case "pi", "cosine_distance", "inner_product", "l1_distance", "l2_distance", "vector_norm",
 		"similarity", "word_similarity",
 		"sinh", "cosh", "tanh", "asinh", "acosh", "atanh",

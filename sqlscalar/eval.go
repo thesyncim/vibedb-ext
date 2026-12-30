@@ -248,6 +248,27 @@ func (r *State) evalBinaryNode(
 	}
 	if (node.Op == sqlast.ScalarAdd || node.Op == sqlast.ScalarSubtract) &&
 		left.Value.Kind == KindString && right.Value.Kind == KindString {
+		lt, rt := r.Nodes[node.Left].SQLType, r.Nodes[node.Right].SQLType
+		if node.Op == sqlast.ScalarAdd && lt == sqlast.SQLTypeTime && rt == sqlast.SQLTypeTime {
+			return ScalarValue{}, &timeOperatorError{
+				pos:  node.Pos,
+				code: "42725",
+				msg:  "operator is not unique: time without time zone + time without time zone",
+				hint: "Could not choose a best candidate operator. You might need to add explicit type casts.",
+			}
+		}
+		if lt == sqlast.SQLTypeTimeTZ && rt == sqlast.SQLTypeTimeTZ {
+			op := "+"
+			if node.Op == sqlast.ScalarSubtract {
+				op = "-"
+			}
+			return ScalarValue{}, &timeOperatorError{
+				pos:  node.Pos,
+				code: "42883",
+				msg:  "operator does not exist: time with time zone " + op + " time with time zone",
+				hint: "No operator matches the given name and argument types. You might need to add explicit type casts.",
+			}
+		}
 		if r.Nodes[node.Left].IsInterval && r.Nodes[node.Right].IsInterval {
 			if out, ok, err := evalIntervalBinary(arena, left.Value.SVal, right.Value.SVal, node.Op == sqlast.ScalarSubtract); ok {
 				return ScalarValue{Value: out}, err
@@ -694,3 +715,15 @@ func (r *State) resultCell(value ScalarValue, arena *[]byte) Cell {
 		return qcell.RawCell(qcell.KindContainer, raw)
 	}
 }
+
+type timeOperatorError struct {
+	pos  int
+	code string
+	msg  string
+	hint string
+}
+
+func (e *timeOperatorError) Error() string    { return e.msg }
+func (e *timeOperatorError) SQLState() string { return e.code }
+func (e *timeOperatorError) SQLHint() string  { return e.hint }
+func (e *timeOperatorError) Position() int    { return e.pos }

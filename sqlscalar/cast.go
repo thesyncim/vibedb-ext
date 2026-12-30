@@ -90,6 +90,19 @@ func (r *State) evalCast(
 			s := sqlast.TruncatePGName(out.Value.SVal)
 			return ScalarValue{Value: Scalar{Kind: KindString, SVal: s}}, nil
 		}
+		if (node.SQLType == sqlast.SQLTypeTime || node.SQLType == sqlast.SQLTypeTimeTZ) && out.Value.Kind == KindString {
+			withZone := node.SQLType == sqlast.SQLTypeTimeTZ
+			us, zone, err := pginput.ParseTime(out.Value.SVal, withZone, time.Now())
+			if err != nil {
+				return ScalarValue{}, newTimeCastError(node.Left, node.Pos, out.Value.SVal, withZone, err, r.Nodes)
+			}
+			if node.TypeMod > 0 {
+				us = pginput.RoundTimeMicros(us, int(node.TypeMod-1))
+			}
+			start := len(*arena)
+			*arena = pginput.AppendTime(*arena, us, zone, withZone)
+			return arenaStringValue(arena, start), nil
+		}
 		if node.IsTimestamp && out.Value.Kind == KindString {
 			var parsed time.Time
 			var ok bool
@@ -157,6 +170,32 @@ func (r *State) evalCast(
 
 // OIDRangeError matches PostgreSQL's SQLSTATE 22003 "OID out of range".
 type OIDRangeError struct{}
+
+type timeCastError struct {
+	pos  int
+	code string
+	msg  string
+}
+
+func (e *timeCastError) Error() string    { return e.msg }
+func (e *timeCastError) SQLState() string { return e.code }
+func (e *timeCastError) Position() int    { return e.pos }
+
+func newTimeCastError(leftIdx int32, castPos int, text string, withZone bool, err error, nodes []Node) error {
+	pos := castPos
+	if leftIdx >= 0 && int(leftIdx) < len(nodes) && nodes[leftIdx].Pos > 0 {
+		pos = nodes[leftIdx].Pos
+	}
+	var pe *pginput.Error
+	if errors.As(err, &pe) && pe.SQLState() == "22008" {
+		return &timeCastError{pos: pos, code: "22008", msg: fmt.Sprintf("date/time field value out of range: %q", text)}
+	}
+	label := "time"
+	if withZone {
+		label = "time with time zone"
+	}
+	return &timeCastError{pos: pos, code: "22007", msg: fmt.Sprintf("invalid input syntax for type %s: %q", label, text)}
+}
 
 func (e *OIDRangeError) Error() string    { return "OID out of range" }
 func (e *OIDRangeError) SQLState() string { return "22003" }

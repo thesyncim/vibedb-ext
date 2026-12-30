@@ -211,6 +211,10 @@ func CastType(target ScalarCastTarget, hint ScalarCastHint) SQLType {
 			return SQLTypeTimestamp
 		case ScalarCastHintTimestamptz:
 			return SQLTypeTimestampTZ
+		case ScalarCastHintTime:
+			return SQLTypeTime
+		case ScalarCastHintTimeTZ:
+			return SQLTypeTimeTZ
 		case ScalarCastHintInterval:
 			return SQLTypeInterval
 		}

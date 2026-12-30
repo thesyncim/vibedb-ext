@@ -149,6 +149,10 @@ const (
 	ScalarCastHintJSONB
 	// ScalarCastHintOID marks a cast to PostgreSQL's 32-bit unsigned OID type.
 	ScalarCastHintOID
+	// ScalarCastHintTime and ScalarCastHintTimeTZ distinguish TIME and TIMETZ
+	// casts and typed constants from generic text-stored types.
+	ScalarCastHintTime
+	ScalarCastHintTimeTZ
 )
 
 // IsTimestamp reports whether h tags a TIMESTAMP or TIMESTAMPTZ cast.

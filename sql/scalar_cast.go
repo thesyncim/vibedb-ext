@@ -27,7 +27,8 @@ var scalarTypeSpecs = [...]scalarTypeSpec{
 	{"regclass", ScalarCastText, ScalarCastHintOther, true, false, false, false},
 	{"uuid", ScalarCastText, ScalarCastHintOther, true, false, false, false},
 	{"date", ScalarCastText, ScalarCastHintOther, true, true, true, false},
-	{"time", ScalarCastText, ScalarCastHintOther, true, false, false, false},
+	{"time", ScalarCastText, ScalarCastHintTime, true, true, true, false},
+	{"timetz", ScalarCastText, ScalarCastHintTimeTZ, true, true, true, false},
 	{"daterange", ScalarCastText, ScalarCastHintOther, true, false, false, false},
 	{"tsvector", ScalarCastText, ScalarCastHintOther, true, false, false, false},
 	{"tsquery", ScalarCastText, ScalarCastHintOther, true, false, false, false},
@@ -208,12 +209,17 @@ func (p *Parser) rejectQualifiedTypedStringPath(head token, path *PathExpr) erro
 }
 
 // consumeTypedHeadTimestampQualifier consumes an optional "WITH TIME ZONE" or
-// "WITHOUT TIME ZONE" qualifier between a TIMESTAMP typed-constant head and its
-// string literal, updating head.text to "timestamptz" when WITH TIME ZONE was
-// specified so typedStringOperand and newTypedStringCast record
-// ScalarCastHintTimestamptz.
+// "WITHOUT TIME ZONE" qualifier between a TIMESTAMP or TIME typed-constant head
+// and its string literal, updating head.text to "timestamptz" or "timetz" when
+// WITH TIME ZONE was specified so typedStringOperand and newTypedStringCast
+// record the zone-aware hint.
 func (p *Parser) consumeTypedHeadTimestampQualifier(head *token) {
-	if head == nil || head.kind != tokIdent || !equalFoldASCII(head.text, "timestamp") {
+	if head == nil || head.kind != tokIdent {
+		return
+	}
+	isTimestamp := equalFoldASCII(head.text, "timestamp")
+	isTime := equalFoldASCII(head.text, "time")
+	if !isTimestamp && !isTime {
 		return
 	}
 	if p.tok.kind != tokIdent || !(equalFoldASCII(p.tok.text, "with") || equalFoldASCII(p.tok.text, "without")) {
@@ -236,7 +242,11 @@ func (p *Parser) consumeTypedHeadTimestampQualifier(head *token) {
 	p.advance()
 	p.advance()
 	if withTZ {
-		head.text = "timestamptz"
+		if isTimestamp {
+			head.text = "timestamptz"
+		} else {
+			head.text = "timetz"
+		}
 	}
 }
 
@@ -526,8 +536,12 @@ func (p *Parser) finishScalarCast(child *ScalarExpr, pos int, postfix bool) (*Sc
 		node.CastHint = ScalarCastHintName
 	}
 	node.TypeMod = typeMod
-	if withTZ && node.CastHint == ScalarCastHintTimestamp {
-		node.CastHint = ScalarCastHintTimestamptz
+	if withTZ {
+		if node.CastHint == ScalarCastHintTimestamp {
+			node.CastHint = ScalarCastHintTimestamptz
+		} else if node.CastHint == ScalarCastHintTime {
+			node.CastHint = ScalarCastHintTimeTZ
+		}
 	}
 	return node, nil
 }

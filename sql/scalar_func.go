@@ -17,7 +17,7 @@ var scalarFuncNames = [...]string{
 	"col_description", "colbert_maxsim", "concat", "concat_ws", "cosd", "cosh", "cosine_distance",
 	"crypt", "current_catalog", "current_database", "current_date", "current_role",
 	"current_schema", "current_schemas", "current_setting", "current_time", "current_timestamp", "current_user",
-	"currval", "date_trunc", "daterange", "daterange_contains_date", "daterange_contains_range",
+	"currval", "date_part", "date_trunc", "daterange", "daterange_contains_date", "daterange_contains_range",
 	"daterange_overlaps", "digest", "dmetaphone", "dmetaphone_alt", "erf", "erfc", "exp",
 	"extract", "float4send", "float8send", "floor", "format_type", "gamma", "gen_random_bytes", "gen_random_uuid",
 	"gen_salt", "gcd", "getdatabaseencoding", "graph_cost", "graph_distance", "graph_edges", "graph_node_count",

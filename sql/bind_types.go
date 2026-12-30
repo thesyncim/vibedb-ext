@@ -985,7 +985,7 @@ func funcType(name string) SQLType {
 		return SQLTypeJSONB
 	case "parse_ident":
 		return SQLTypeArray
-	case "random":
+	case "date_part", "random":
 		return SQLTypeFloat8
 	}
 	return SQLTypeUnknown

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	sqlast "github.com/thesyncim/vibedb-ext/sql"
@@ -101,7 +103,7 @@ func (r *State) evalDateTimeFunc(
 		start := len(*arena)
 		*arena = appendCanonicalTimestampUTC(*arena, tm)
 		return arenaStringValue(arena, start), nil
-	case "date_trunc", "extract":
+	case "date_trunc", "extract", "date_part":
 		if argc != 2 {
 			return ScalarValue{}, fmt.Errorf("%w: %s requires 2 arguments", ErrScalarType, name)
 		}
@@ -112,6 +114,11 @@ func (r *State) evalDateTimeFunc(
 		tsStr, err := requireStringArg(name, r.Values[argIdx[1]])
 		if err != nil {
 			return ScalarValue{}, err
+		}
+		if name != "date_trunc" {
+			if argType := r.Nodes[argIdx[1]].SQLType; argType == sqlast.SQLTypeTime || argType == sqlast.SQLTypeTimeTZ {
+				return evalExtractTime(field, tsStr, argType == sqlast.SQLTypeTimeTZ, arena)
+			}
 		}
 		tm, err := parseFlexibleTimestamp(tsStr)
 		infinite, isInfinite := "", false
@@ -177,6 +184,96 @@ func (r *State) evalDateTimeFunc(
 	default:
 		return r.evalExtOrCustomFunc(name, argIdx, arena)
 	}
+}
+
+type extractUnitError struct {
+	code string
+	msg  string
+}
+
+func (e *extractUnitError) Error() string    { return e.msg }
+func (e *extractUnitError) SQLState() string { return e.code }
+
+func evalExtractTime(field, raw string, withZone bool, arena *[]byte) (ScalarValue, error) {
+	us, zone, err := pginput.ParseTime(raw, withZone, time.Now())
+	if err != nil {
+		return ScalarValue{}, fmt.Errorf("%w: %v", ErrScalarInvalidText, err)
+	}
+	secs := us / 1_000_000
+	fsec := us % 1_000_000
+	secMicros := (secs%60)*1_000_000 + fsec
+	low := strings.ToLower(strings.TrimSpace(field))
+	typeName := "time without time zone"
+	if withZone {
+		typeName = "time with time zone"
+	}
+	switch low {
+	case "microsecond", "microseconds":
+		return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: secMicros}}, nil
+	case "millisecond", "milliseconds":
+		return scaledMicrosValue(arena, secMicros, 1_000, 3), nil
+	case "second", "seconds":
+		return scaledMicrosValue(arena, secMicros, 1_000_000, 6), nil
+	case "minute", "minutes":
+		return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: (secs / 60) % 60}}, nil
+	case "hour", "hours":
+		return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: secs / 3600}}, nil
+	case "epoch":
+		total := us
+		if withZone {
+			total -= int64(zone) * 1_000_000
+		}
+		return scaledMicrosValue(arena, total, 1_000_000, 6), nil
+	case "timezone":
+		if withZone {
+			return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: int64(zone)}}, nil
+		}
+		return ScalarValue{}, &extractUnitError{code: "0A000", msg: fmt.Sprintf("unit %q not supported for type %s", low, typeName)}
+	case "timezone_hour":
+		if withZone {
+			return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: int64(zone / 3600)}}, nil
+		}
+		return ScalarValue{}, &extractUnitError{code: "0A000", msg: fmt.Sprintf("unit %q not supported for type %s", low, typeName)}
+	case "timezone_minute":
+		if withZone {
+			return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: int64((zone / 60) % 60)}}, nil
+		}
+		return ScalarValue{}, &extractUnitError{code: "0A000", msg: fmt.Sprintf("unit %q not supported for type %s", low, typeName)}
+	case "day", "days", "month", "months", "quarter", "quarters", "year", "years",
+		"decade", "decades", "century", "centuries", "millennium", "millennia", "millenniums",
+		"isoyear", "isoyears", "dow", "isodow", "doy", "week", "weeks", "julian":
+		return ScalarValue{}, &extractUnitError{code: "0A000", msg: fmt.Sprintf("unit %q not supported for type %s", low, typeName)}
+	default:
+		return ScalarValue{}, &extractUnitError{code: "22023", msg: fmt.Sprintf("unit %q not recognized for type %s", low, typeName)}
+	}
+}
+
+func scaledMicrosValue(arena *[]byte, val, scale int64, digits int) ScalarValue {
+	if val%scale == 0 {
+		return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: val / scale}}
+	}
+	neg := val < 0
+	if neg {
+		val = -val
+	}
+	whole, frac := val/scale, val%scale
+	start := len(*arena)
+	if neg {
+		*arena = append(*arena, '-')
+	}
+	*arena = strconv.AppendInt(*arena, whole, 10)
+	*arena = append(*arena, '.')
+	var fbuf [6]byte
+	for i := digits - 1; i >= 0; i-- {
+		fbuf[i] = byte('0' + frac%10)
+		frac /= 10
+	}
+	end := digits
+	for end > 0 && fbuf[end-1] == '0' {
+		end--
+	}
+	*arena = append(*arena, fbuf[:end]...)
+	return ScalarValue{Value: Scalar{Kind: KindNumber, Num: (*arena)[start:len(*arena):len(*arena)]}}
 }
 
 // canonicalTimestampLayout uses fixed-width 6-digit UTC microseconds so
