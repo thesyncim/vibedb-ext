@@ -176,6 +176,14 @@ Pure SQL role-based access control (RBAC) engine extracted from `vibedb/sql/driv
 - **Copy-on-write DDL mutations & SCRAM-SHA-256**: `ApplyCreateRole`, `ApplyAlterRole`, `ApplyDropRole`, `ApplyGrant`, `ApplyRevoke`, `ApplyRemoveObjectGrants`, `ApplyRenameObjectGrants`, `HashSCRAMSHA256`, `FormatSCRAMSHA256`, `ParseSCRAMSHA256`, `NormalizeSCRAMPassword`, `ParseValidUntil`.
 - **CAS persistence stores**: `RBACStore`, `MemoryRBACStore`, and crash-safe cross-process `FileRBACStore` using `vibekit/filelock` and `vibekit/pageio`.
 
+### `github.com/thesyncim/vibedb-ext/sqlscalar`
+
+Pure SQL scalar expression evaluation engine extracted from `vibedb/query` (13 of 19 `sql_scalar*.go` files plus pure supporting helpers: `regex_cache.go`, `scalar.go`, `scalar_container.go`, `semantic_cmp.go`, `sql_jsonb_ops.go`, `sql_pg_input.go`, `sql_array_shape.go`, `pg_parse_ident.go`) with zero `vibedb` imports:
+
+- **Scalar values, exact decimal & integer math**: `Scalar`, `ScalarValue`, `CompareScalar`, `CompareScalarSQL`, `CompareSemantic`, `CompareJSONBScalars`, `Decimal` (reusable `scalardec.Decimal` wrapper with `qcell.AggregateBudget` accounting and positioned `ScalarDivisionByZeroError` / `ScalarNumericRangeError` / `ScalarAggregateBudgetError`), width-checked integer arithmetic, shifts, and `RoundNumberToInt64`.
+- **Casts & built-in SQL functions**: `EvalCast`, `CastScalarInteger`, `CastScalarBoolean`, `CastScalarText`, `EvalFunc`, `BuiltinScalarFuncValueType`, `BuiltinScalarFuncRepresentation`, string/regexp (`CompiledPGRegexp` with bounded RE2 cache, `AppendRegexpReplace`, `AppendLower`/`Upper`/`ReplaceAll`/`Reverse`/`Pad`/`Initcap`/`Translate`), math, datetime/interval (`Clock` + `ReplayError`), JSON/JSONB (`EvalJSONBConcat`, `EvalJSONBDelete`, `AppendCanonicalJSONB`, `AppendJSONArrayAsPGArray`), `FormatPGType`, `ParsePGIdent`, `PGInputIsValid`, and `SQLArrayShape`.
+- **Compiled node & CASE evaluation**: `State` (`EvalNodes`, `EvalUnary`, `EvalBinary`, `EvalCase`, `EvalCasePredicate`, `EvalPredicate`, `ResultCell`, `ResetEvalArena`, `ClearValues`) reusing caller-owned arenas at `0 allocs/op` warm. Optional runtime features plug in through `SequenceProvider`, `CatalogFuncProvider`, `SessionSettingProvider`, and `Host` (`nil` keeps pure evaluation self-contained).
+
 See [Architecture](docs/architecture.md#statstatements-subpackage) and [API Reference](docs/api.md#package-statstatements) for details.
 
 ## Benchmarks
