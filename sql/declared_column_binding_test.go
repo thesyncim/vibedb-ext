@@ -168,6 +168,9 @@ func TestInsertWithoutColumnList(t *testing.T) {
 		{`INSERT INTO t VALUES (1, 2, 3)`, 3},
 		{`INSERT INTO t VALUES (1, 2), (3, 4)`, 2},
 		{`INSERT INTO t VALUES (1)`, 1},
+		{`INSERT INTO t VALUES ('hello')`, 1},
+		{`INSERT INTO t VALUES ('doh!')`, 1},
+		{`INSERT INTO t VALUES ('{"a":1}')`, 0}, // whole-document path skips column binding
 		{`INSERT INTO t VALUES (1 + 1, ?), (3, 4 * 2)`, 2},
 		{`INSERT INTO t VALUES (1, 2), (3)`, 0},
 		{`INSERT INTO t VALUES (1, 2), (3, 4, 5)`, 0},
@@ -177,6 +180,12 @@ func TestInsertWithoutColumnList(t *testing.T) {
 		var p Parser
 		var st Statement
 		err := p.ParseStatementWithCatalog(context.Background(), &st, tc.sql, catalog)
+		if tc.sql == `INSERT INTO t VALUES ('{"a":1}')` {
+			if err != nil || len(st.Insert.Columns) != 0 || len(st.Insert.Rows) != 1 || st.Insert.Rows[0].Values[0].Text != `{"a":1}` {
+				t.Errorf("%s: cols=%d err=%v, want whole-document mode", tc.sql, len(st.Insert.Columns), err)
+			}
+			continue
+		}
 		if tc.columns == 0 {
 			if err == nil {
 				t.Errorf("%s: accepted", tc.sql)
@@ -193,6 +202,64 @@ func TestInsertWithoutColumnList(t *testing.T) {
 				t.Errorf("%s: %d columns, %d values, %d expressions, want %d",
 					tc.sql, len(st.Insert.Columns), len(row.Values), len(row.Exprs), tc.columns)
 			}
+		}
+	}
+}
+
+func TestInsertSingleLiteralAndDocumentMode(t *testing.T) {
+	catalog := fakeDeclarations{
+		"text_tbl": {"f1"},
+		"time_tbl": {"f1"},
+		"int_tbl":  {"f1"},
+		"multi":    {"name", "note"},
+		"docs":     nil,
+	}
+	bound := []struct {
+		sql string
+		col string
+		val string
+	}{
+		{`INSERT INTO text_tbl VALUES ('doh!')`, "f1", "doh!"},
+		{`INSERT INTO time_tbl VALUES ('04:05:06 PST')`, "f1", "04:05:06 PST"},
+		{`INSERT INTO time_tbl VALUES ('00:01')`, "f1", "00:01"},
+		{`INSERT INTO int_tbl VALUES ('42')`, "f1", "42"},
+		{`INSERT INTO multi VALUES ('hello')`, "name", "hello"},
+	}
+	for _, tc := range bound {
+		var p Parser
+		var st Statement
+		if err := p.ParseStatementWithCatalog(context.Background(), &st, tc.sql, catalog); err != nil {
+			t.Errorf("%s: %v", tc.sql, err)
+			continue
+		}
+		if len(st.Insert.Columns) != 1 || st.Insert.Columns[0].Spec() != tc.col {
+			t.Errorf("%s: columns = %v, want [%s]", tc.sql, st.Insert.Columns, tc.col)
+		}
+		if len(st.Insert.Rows) != 1 || len(st.Insert.Rows[0].Values) != 1 || st.Insert.Rows[0].Values[0].Text != tc.val {
+			t.Errorf("%s: rows = %+v, want value %q", tc.sql, st.Insert.Rows, tc.val)
+		}
+	}
+	wholeDoc := []string{
+		`INSERT INTO docs VALUES ('{"a":1}')`,
+		`INSERT INTO docs VALUES ('  [1,2]')`,
+		`INSERT INTO docs VALUES ('not-json')`,
+		`INSERT INTO docs VALUES (?)`,
+		`INSERT INTO unknown VALUES ('{"a":1}')`,
+		`INSERT INTO multi VALUES ('{"name":"a"}')`,
+		`INSERT INTO multi VALUES ('  {"name":"a"}')`,
+		`INSERT INTO multi VALUES ('[1,2]')`,
+		`INSERT INTO multi VALUES (?)`,
+		`INSERT INTO text_tbl VALUES (?)`,
+	}
+	for _, sql := range wholeDoc {
+		var p Parser
+		var st Statement
+		if err := p.ParseStatementWithCatalog(context.Background(), &st, sql, catalog); err != nil {
+			t.Errorf("%s: %v", sql, err)
+			continue
+		}
+		if len(st.Insert.Columns) != 0 {
+			t.Errorf("%s: expected whole-document mode (0 columns), got %d", sql, len(st.Insert.Columns))
 		}
 	}
 }

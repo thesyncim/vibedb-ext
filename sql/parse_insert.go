@@ -394,20 +394,41 @@ func (p *Parser) parseInsertColumns() error {
 	return p.expect(tokRParen, "')'")
 }
 
-// Single strings, parameters and JSON literals already denote a complete
-// document. For a positional row, bind the declaration once and let the
-// explicit-column parser validate all rows, expressions and placeholders.
+// Single JSON literals and parameters denote a complete document. A single
+// string literal also denotes a whole document on schemaless tables, or when
+// its first non-whitespace byte starts a JSON object or array. For any other
+// positional row, bind the declaration once and let the explicit-column parser
+// validate all rows, expressions and placeholders.
 func (p *Parser) bindInsertColumns() error {
 	switch p.tok.kind {
 	case tokLBracket, tokLBrace:
 		return nil
-	case tokParam, tokString:
+	case tokParam:
 		peek := p.lx
 		if peek.next().kind == tokRParen {
 			return nil
 		}
+	case tokString:
+		peek := p.lx
+		if peek.next().kind == tokRParen && startsWithJSONContainer(p.tok.text) {
+			return nil
+		}
 	}
 	return p.bindDeclaredInsertColumns()
+}
+
+func startsWithJSONContainer(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '\n', '\r', '\f', '\v':
+			continue
+		case '{', '[':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func (p *Parser) bindDeclaredInsertColumns() error {
