@@ -59,7 +59,10 @@ const (
 	SetTreeExceptDistinct
 )
 
-func (op SetTreeOperation) valid() bool { return op <= SetTreeExceptDistinct }
+// Valid reports whether op is a known binary set operation.
+func (op SetTreeOperation) Valid() bool { return op <= SetTreeExceptDistinct }
+
+func (op SetTreeOperation) valid() bool { return op.Valid() }
 
 var setTreeBinaryOps = [...]setOperation{
 	SetTreeUnionAll:          setUnionAll,
@@ -77,11 +80,59 @@ func (op SetTreeOperation) binary() (setOperation, error) {
 	return setTreeBinaryOps[op], nil
 }
 
-func (op SetTreeOperation) precedence() uint8 {
+// Precedence returns SQL set-operation precedence: 2 for INTERSECT, 1 otherwise.
+func (op SetTreeOperation) Precedence() uint8 {
 	if op == SetTreeIntersectAll || op == SetTreeIntersectDistinct {
 		return 2
 	}
 	return 1
+}
+
+func (op SetTreeOperation) precedence() uint8 { return op.Precedence() }
+
+// ValidateSetTreePlan checks that plan is a well-formed, acyclic,
+// topologically ordered, single-parent set-expression tree with consistent
+// arities and no disconnected nodes.
+func ValidateSetTreePlan(plan SetTreePlan) error {
+	n := len(plan.Nodes)
+	if n == 0 || plan.Root != n-1 {
+		return fmt.Errorf("query: invalid set-expression root %d for %d nodes: %w", plan.Root, n, ErrSetTreePlan)
+	}
+	arities := make([]int, n)
+	parents := make([]int, n)
+	for i, node := range plan.Nodes {
+		switch node.Kind {
+		case SetTreeLeafNode:
+			if node.Source < 0 || node.Columns <= 0 {
+				return fmt.Errorf("query: invalid set-expression leaf %d: %w", i, ErrSetTreePlan)
+			}
+			arities[i] = node.Columns
+		case SetTreeBinaryNode:
+			if !node.Operation.Valid() {
+				return fmt.Errorf("query: set-expression operation %d cannot be lowered: %w", node.Operation, ErrSetTreePlan)
+			}
+			if node.Left < 0 || node.Left >= i || node.Right < 0 || node.Right >= i || node.Left == node.Right {
+				return fmt.Errorf("query: invalid set-expression child edge at node %d: %w", i, ErrSetTreePlan)
+			}
+			parents[node.Left]++
+			parents[node.Right]++
+			if parents[node.Left] > 1 || parents[node.Right] > 1 {
+				return fmt.Errorf("query: shared set-expression node at %d: %w", i, ErrSetTreePlan)
+			}
+			if arities[node.Left] != arities[node.Right] {
+				return &SetTreeArityError{Node: i, Left: arities[node.Left], Right: arities[node.Right]}
+			}
+			arities[i] = arities[node.Left]
+		default:
+			return fmt.Errorf("query: unknown set-expression node kind %d at %d: %w", node.Kind, i, ErrSetTreePlan)
+		}
+	}
+	for i := 0; i < n-1; i++ {
+		if parents[i] != 1 {
+			return fmt.Errorf("query: disconnected set-expression node %d: %w", i, ErrSetTreePlan)
+		}
+	}
+	return nil
 }
 
 // SetTreeNodeKind distinguishes relation leaves from binary operators.
