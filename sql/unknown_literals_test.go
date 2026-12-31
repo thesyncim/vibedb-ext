@@ -248,3 +248,97 @@ func TestBindStatementTypesReadsUnknownOperands(t *testing.T) {
 		t.Errorf("boolean IN a union with a boolean parameter: $2 is %v, %v", declared[1], err)
 	}
 }
+
+func TestBindStatementTypesMarksRelativeTemporalCastsClockBound(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 34, 56, 0, time.UTC)
+	columns := literalColumns{
+		"id": SQLTypeInt4,
+		"d":  SQLTypeDate,
+		"ts": SQLTypeTimestamp,
+		"tz": SQLTypeTimestampTZ,
+		"tm": SQLTypeTime,
+		"tt": SQLTypeTimeTZ,
+		"s":  SQLTypeText,
+	}
+
+	for _, tc := range []struct {
+		sql        string
+		clockBound bool
+		wantText   string
+	}{
+		// Relative temporal casts must set ClockBound and resolve against now.
+		{`SELECT id FROM t WHERE d <= 'today'::date`, true, "2026-06-15"},
+		{`SELECT id FROM t WHERE d <= DATE 'tomorrow'`, true, "2026-06-16"},
+		{`SELECT id FROM t WHERE d <= 'yesterday'::date`, true, "2026-06-14"},
+		{`SELECT id FROM t WHERE 'today'::date >= d`, true, "2026-06-15"},
+		{`SELECT id FROM t WHERE DATE 'tomorrow' >= d`, true, "2026-06-16"},
+		{`SELECT id FROM t WHERE ts < 'now'::timestamp`, true, "2026-06-15T12:34:56.000000Z"},
+		{`SELECT id FROM t WHERE 'now'::timestamp > ts`, true, "2026-06-15T12:34:56.000000Z"},
+		{`SELECT id FROM t WHERE tz < 'now'::timestamptz`, true, "2026-06-15T12:34:56.000000Z"},
+		{`SELECT id FROM t WHERE tm < 'now'::time`, true, ""},
+		{`SELECT id FROM t WHERE tt < 'now'::timetz`, true, ""},
+		{`SELECT 'now'::timestamp`, true, "2026-06-15T12:34:56.000000Z"},
+		{`SELECT 'now'::timestamptz`, true, "2026-06-15T12:34:56.000000Z"},
+
+		// Non-relative, epoch, and plain text literals must not set ClockBound.
+		{`SELECT id FROM t WHERE d <= '2026-01-01'::date`, false, "2026-01-01"},
+		{`SELECT id FROM t WHERE d <= DATE '2026-01-01'`, false, "2026-01-01"},
+		{`SELECT id FROM t WHERE ts < '2026-01-01 00:00:00'::timestamp`, false, ""},
+		{`SELECT id FROM t WHERE tz < 'epoch'::timestamptz`, false, ""},
+		{`SELECT id FROM t WHERE s = 'today'::text`, false, ""},
+		{`SELECT id FROM t WHERE s = 'tomorrow'`, false, ""},
+		{`SELECT id FROM t WHERE tm < '12:34:56'::time`, false, ""},
+		{`SELECT id FROM t WHERE tt < '12:34:56+00'::timetz`, false, ""},
+		{`SELECT id FROM t WHERE tz < 'not-a-ts'::timestamptz`, false, ""},
+	} {
+		parsed, err := ParseStatement(tc.sql)
+		if err != nil {
+			t.Fatalf("ParseStatement(%q): %v", tc.sql, err)
+		}
+		if err := BindStatementTypes(parsed, columns, nil, now); err != nil {
+			t.Fatalf("BindStatementTypes(%q): %v", tc.sql, err)
+		}
+		if parsed.ClockBound != tc.clockBound {
+			t.Errorf("%s: ClockBound=%v, want %v", tc.sql, parsed.ClockBound, tc.clockBound)
+		}
+		if tc.wantText != "" {
+			var got string
+			switch {
+			case parsed.Select != nil && parsed.Select.Where != nil:
+				w := parsed.Select.Where
+				for _, side := range [...]*ScalarExpr{w.ScalarRight, w.ScalarLeft} {
+					if side != nil && side.Kind == ScalarCast && side.Left != nil && side.Left.Kind == ScalarLiteral {
+						got = side.Left.Value.Text
+						break
+					}
+				}
+			case parsed.Select != nil && len(parsed.Select.Columns) == 1:
+				if c := parsed.Select.Columns[0].Scalar; c != nil && c.Kind == ScalarCast && c.Left != nil && c.Left.Kind == ScalarLiteral {
+					got = c.Left.Value.Text
+				}
+			}
+			if got != tc.wantText {
+				t.Errorf("%s: literal text=%q, want %q", tc.sql, got, tc.wantText)
+			}
+		}
+		// Re-binding must preserve ClockBound.
+		if tc.clockBound {
+			if err := BindStatementTypes(parsed, columns, nil, now); err != nil {
+				t.Fatalf("re-BindStatementTypes(%q): %v", tc.sql, err)
+			}
+			if !parsed.ClockBound {
+				t.Errorf("%s: ClockBound lost on re-bind", tc.sql)
+			}
+		}
+	}
+
+	// Invalid non-relative date cast compared to a DATE column keeps reporting 22007.
+	parsed, err := ParseStatement(`SELECT id FROM t WHERE d <= 'not-a-date'::date`)
+	if err != nil {
+		t.Fatalf("ParseStatement: %v", err)
+	}
+	var input *InputError
+	if err := BindStatementTypes(parsed, columns, nil, now); !errors.As(err, &input) || input.Code != "22007" {
+		t.Errorf("invalid date cast: got err=%v, want InputError(22007)", err)
+	}
+}
