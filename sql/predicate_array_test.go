@@ -58,3 +58,86 @@ func TestQuantifiedArrayPredicates(t *testing.T) {
 		}
 	}
 }
+
+func TestLeadingArrayConstructorPredicates(t *testing.T) {
+	overlapQueries := []struct {
+		name    string
+		sql     string
+		negated bool
+		casted  bool
+		filter  bool
+	}{
+		{"plain", "SELECT id FROM t WHERE ARRAY['core','beta'] && tags", false, false, false},
+		{"paren", "SELECT id FROM t WHERE (ARRAY['core','beta'] && tags)", false, false, false},
+		{"negated", "SELECT id FROM t WHERE NOT ARRAY['core','beta'] && tags", true, false, false},
+		{"lowercase", "SELECT id FROM t WHERE array['core','beta'] && tags", false, false, false},
+		{"cast_text_arr", "SELECT id FROM t WHERE ARRAY['core','beta']::text[] && tags", false, true, false},
+		{"empty_cast", "SELECT id FROM t WHERE ARRAY[]::text[] && tags", false, true, false},
+		{"int_arr", "SELECT id FROM t WHERE ARRAY[1,2] && ids", false, false, false},
+		{"filter_where", "SELECT COUNT(*) FILTER (WHERE ARRAY['core','beta'] && tags) FROM t", false, false, true},
+	}
+	var p Parser
+	var stmt SelectStmt
+	for _, tc := range overlapQueries {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := p.Parse(&stmt, tc.sql); err != nil {
+				t.Fatalf("parse %q: %v", tc.sql, err)
+			}
+			e := stmt.Where
+			if tc.filter {
+				if len(stmt.Columns) != 1 || stmt.Columns[0].AggFilter == nil {
+					t.Fatalf("expected FILTER clause in %q, got %+v", tc.sql, stmt.Columns)
+				}
+				e = stmt.Columns[0].AggFilter
+			}
+			if tc.negated {
+				if e == nil || e.Kind != ExprNot || len(e.Kids) != 1 {
+					t.Fatalf("expected ExprNot wrapper for %q: %+v", tc.sql, e)
+				}
+				e = e.Kids[0]
+			}
+			if e == nil || e.Kind != ExprScalarTruth || e.Negated {
+				t.Fatalf("unexpected expr for %q: %+v", tc.sql, e)
+			}
+			sc := e.ScalarLeft
+			if sc == nil || sc.Kind != ScalarBinary || sc.Op != ScalarOverlaps {
+				t.Fatalf("expected ScalarOverlaps for %q, got %+v", tc.sql, sc)
+			}
+			left := sc.Left
+			if tc.casted {
+				if left == nil || left.Kind != ScalarCast || left.Cast != ScalarCastArray {
+					t.Fatalf("expected cast array left for %q, got %+v", tc.sql, left)
+				}
+				left = left.Left
+			}
+			if left == nil || left.Kind != ScalarFunc || left.Value.Text != "jsonb_build_array" {
+				t.Fatalf("expected ARRAY constructor left for %q, got %+v", tc.sql, left)
+			}
+			if sc.Right == nil || sc.Right.Kind != ScalarPath {
+				t.Fatalf("expected path right for %q, got %+v", tc.sql, sc.Right)
+			}
+		})
+	}
+
+	otherQueries := []struct {
+		name string
+		sql  string
+		kind ExprKind
+	}{
+		{"eq_tags", "SELECT id FROM t WHERE ARRAY['core','beta'] = tags", ExprScalarCompare},
+		{"is_not_null", "SELECT id FROM t WHERE ARRAY['core','beta'] IS NOT NULL", ExprScalarIsNull},
+		{"subscript_reg", "SELECT id FROM t WHERE tags[1] = 'core'", ExprCompare},
+		{"quoted_array_subscript", `SELECT id FROM t WHERE "array"[1] = 'core'`, ExprCompare},
+		{"unquoted_array_col", "SELECT id FROM t WHERE array = 'foo'", ExprCompare},
+	}
+	for _, tc := range otherQueries {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := p.Parse(&stmt, tc.sql); err != nil {
+				t.Fatalf("parse %q: %v", tc.sql, err)
+			}
+			if stmt.Where == nil || stmt.Where.Kind != tc.kind {
+				t.Fatalf("%q: got %+v, want kind %v", tc.sql, stmt.Where, tc.kind)
+			}
+		})
+	}
+}
