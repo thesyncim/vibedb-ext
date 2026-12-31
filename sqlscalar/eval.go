@@ -321,7 +321,9 @@ func (r *State) evalBinaryNode(
 		v, err := node.evalIntegerBinary(left.Value, right.Value)
 		return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: v}}, err
 	}
-	if isNonFiniteFloat(left.Value) || isNonFiniteFloat(right.Value) {
+	if isNonFiniteFloat(left.Value) || isNonFiniteFloat(right.Value) ||
+		(node.SQLType.IsFloat() && (node.Op == sqlast.ScalarAdd || node.Op == sqlast.ScalarSubtract ||
+			node.Op == sqlast.ScalarMultiply || node.Op == sqlast.ScalarDivide)) {
 		return evalFloatBinary(node, left.Value, right.Value, arena)
 	}
 	if left.Value.IsInt && right.Value.IsInt {

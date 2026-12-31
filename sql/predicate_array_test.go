@@ -141,3 +141,33 @@ func TestLeadingArrayConstructorPredicates(t *testing.T) {
 		})
 	}
 }
+
+func TestPredicateExpressionShapes(t *testing.T) {
+	tests := []struct {
+		name string
+		sql  string
+		kind ExprKind
+	}{
+		{"typed_rhs_add_interval", "SELECT id FROM t WHERE created_at > TIMESTAMP '2024-01-01' + INTERVAL '1 day'", ExprScalarCompare},
+		{"typed_rhs_concat", "SELECT id FROM t WHERE s = TEXT 'a' || TEXT 'b'", ExprScalarCompare},
+		{"typed_in_add_interval", "SELECT id FROM t WHERE ts IN (TIMESTAMP '2024-01-01' + INTERVAL '1 day')", ExprScalarCompare},
+		{"typed_in_tz_add_interval", "SELECT id FROM t WHERE ts IN (TIMESTAMP WITH TIME ZONE '2024-01-01' + INTERVAL '1 day')", ExprScalarCompare},
+		{"true_cast_eq", "SELECT id FROM t WHERE TRUE::text = 'true'", ExprScalarCompare},
+		{"false_cast_eq", "SELECT id FROM t WHERE FALSE::text = 'false'", ExprScalarCompare},
+		{"unary_bitnot_lhs", "SELECT id FROM t WHERE ~x = -2", ExprScalarCompare},
+		{"unary_bitnot_rhs", "SELECT id FROM t WHERE x = ~1", ExprScalarCompare},
+		{"array_constructor_rhs", "SELECT id FROM t WHERE arr = ARRAY[1, 2]", ExprScalarCompare},
+	}
+	var p Parser
+	var stmt SelectStmt
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := p.Parse(&stmt, tc.sql); err != nil {
+				t.Fatalf("parse %q: %v", tc.sql, err)
+			}
+			if stmt.Where == nil || stmt.Where.Kind != tc.kind {
+				t.Fatalf("%q: got %+v, want kind %v", tc.sql, stmt.Where, tc.kind)
+			}
+		})
+	}
+}

@@ -119,6 +119,11 @@ func (r *State) evalCast(
 			if infinite, ok := sqlast.InfiniteTimestamp(out.Value.SVal); ok {
 				return ScalarValue{Value: Scalar{Kind: KindString, SVal: infinite}}, nil
 			}
+			target := "TIMESTAMPTZ"
+			if node.TimestampKind == sqlast.TimestampTypeNoTZ {
+				target = "TIMESTAMP"
+			}
+			return ScalarValue{}, &ScalarInvalidTextError{Pos: node.Pos, Target: target}
 		}
 		return out, nil
 	case sqlast.ScalarCastBoolean:

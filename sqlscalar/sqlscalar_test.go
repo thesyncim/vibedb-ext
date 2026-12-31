@@ -592,3 +592,99 @@ func TestConcurrentRegexpAndState(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestFloatBinaryArithmetic(t *testing.T) {
+	eval := func(op sqlast.ScalarOp, typ sqlast.SQLType, a, b string) (string, error) {
+		st := &State{
+			Nodes: []Node{
+				{Kind: NodeLiteral, SQLType: typ},
+				{Kind: NodeLiteral, SQLType: typ},
+				{Kind: NodeBinary, Op: op, SQLType: typ, Left: 0, Right: 1, Pos: 5},
+			},
+			Values: []ScalarValue{
+				{Value: Scalar{Kind: KindNumber, Num: []byte(a), Raw: []byte(a)}},
+				{Value: Scalar{Kind: KindNumber, Num: []byte(b), Raw: []byte(b)}},
+				{},
+			},
+		}
+		var arena []byte
+		res, err := st.evalBinaryNode(&st.Nodes[2], &arena, nil, nil, nil)
+		if err != nil {
+			return "", err
+		}
+		return string(res.Value.Num), nil
+	}
+
+	if _, err := eval(sqlast.ScalarAdd, sqlast.SQLTypeFloat8, "1e308", "1e308"); !errors.Is(err, ErrFloat8Overflow) {
+		t.Fatalf("float8 overflow add err = %v, want ErrFloat8Overflow", err)
+	}
+	if _, err := eval(sqlast.ScalarMultiply, sqlast.SQLTypeFloat4, "1e30", "1e30"); !errors.Is(err, ErrFloat8Overflow) {
+		t.Fatalf("float4 overflow mul err = %v, want ErrFloat8Overflow", err)
+	}
+	got, err := eval(sqlast.ScalarAdd, sqlast.SQLTypeFloat8, "0.1", "0.2")
+	if err != nil || got != "0.30000000000000004" {
+		t.Fatalf("float8 0.1+0.2 = (%q, %v), want (\"0.30000000000000004\", nil)", got, err)
+	}
+	if _, err := eval(sqlast.ScalarDivide, sqlast.SQLTypeFloat8, "1.0", "0.0"); !errors.Is(err, ErrScalarDivisionByZero) {
+		t.Fatalf("float8 div by zero err = %v, want ErrScalarDivisionByZero", err)
+	}
+	// Modulo stays on the Decimal path rather than failing as an invalid float op.
+	got, err = eval(sqlast.ScalarModulo, sqlast.SQLTypeFloat8, "5.5", "2")
+	if err != nil || string(AppendPositionalNumber(nil, []byte(got))) != "1.5" {
+		t.Fatalf("float8 modulo = (%q, %v), want 1.5", got, err)
+	}
+}
+
+func TestTimestampCastInvalidText(t *testing.T) {
+	tests := []struct {
+		kind   sqlast.TimestampTypeKind
+		pos    int
+		target string
+	}{
+		{sqlast.TimestampTypeNoTZ, 12, "TIMESTAMP"},
+		{sqlast.TimestampTypeWithTZ, 15, "TIMESTAMPTZ"},
+	}
+	for _, tc := range tests {
+		st := &State{
+			Nodes: []Node{
+				{Kind: NodeLiteral, SQLType: sqlast.SQLTypeText, Pos: tc.pos},
+				{Kind: NodeCast, Cast: sqlast.ScalarCastText, IsTimestamp: true, TimestampKind: tc.kind, Left: 0, Pos: tc.pos},
+			},
+		}
+		var arena []byte
+		_, err := st.evalCast(&st.Nodes[1], ScalarValue{Value: Scalar{Kind: KindString, SVal: "not-a-timestamp"}}, &arena, nil, nil, nil)
+		var inv *ScalarInvalidTextError
+		if !errors.As(err, &inv) || inv.Target != tc.target || inv.Pos != tc.pos {
+			t.Fatalf("invalid cast to %s err = %v, want ScalarInvalidTextError{Pos:%d, Target:%q}", tc.target, err, tc.pos, tc.target)
+		}
+		got, err := st.evalCast(&st.Nodes[1], ScalarValue{Value: Scalar{Kind: KindString, SVal: "infinity"}}, &arena, nil, nil, nil)
+		if err != nil || got.Value.SVal != "infinity" {
+			t.Fatalf("infinity cast to %s = (%q, %v), want (\"infinity\", nil)", tc.target, got.Value.SVal, err)
+		}
+	}
+}
+
+func TestArrayOverlapsSkipsNulls(t *testing.T) {
+	tests := []struct {
+		left, right string
+		want        bool
+	}{
+		{`[null]`, `[null]`, false},
+		{`[null,1]`, `[2,null]`, false},
+		{`[null,1]`, `[1,null]`, true},
+		{`["null"]`, `["null"]`, true},
+		{`[null,"a"]`, `["a"]`, true},
+	}
+	var st State
+	for _, tc := range tests {
+		l := ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(tc.left)}}
+		r := ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(tc.right)}}
+		got, err := st.evalScalarOverlaps(l, r)
+		if err != nil {
+			t.Fatalf("%s && %s err = %v", tc.left, tc.right, err)
+		}
+		if got.Value.Kind != KindBool || got.Value.BVal != tc.want {
+			t.Fatalf("%s && %s = %+v, want %v", tc.left, tc.right, got.Value, tc.want)
+		}
+	}
+}
