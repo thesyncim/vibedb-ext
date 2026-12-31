@@ -126,7 +126,7 @@ func TestCanonicalTimestampCivilRangeAndYearOverflow(t *testing.T) {
 		"2023-02-29T00:00:00.000000Z", // non-leap year
 		"1900-02-29T00:00:00.000000Z", // century non-leap year
 		"2024-04-31T00:00:00.000000Z",
-		"2024-01-01T24:00:00.000000Z",
+		"0000-01-01T00:00:00.000000Z", // year 0000 is outside [0001, 9999]
 		"2024-01-01T00:60:00.000000Z",
 		"2024-01-01T00:00:60.000000Z",
 	}
@@ -145,10 +145,23 @@ func TestCanonicalTimestampCivilRangeAndYearOverflow(t *testing.T) {
 		}
 	}
 
+	// 24:00:00 is not in canonical form, but canonicalizes via end-of-day rollover.
+	const endOfDay = "2024-01-01T24:00:00.000000Z"
+	const nextDay = "2024-01-02T00:00:00.000000Z"
+	if IsCanonicalTimestamptzString(endOfDay) || IsCanonicalTimestamptzASCII([]byte(endOfDay)) {
+		t.Errorf("IsCanonicalTimestamptz*(%q) = true, want false", endOfDay)
+	}
+	if got, ok := CanonicalizeTimestamptzUTC(endOfDay); !ok || got != nextDay {
+		t.Errorf("CanonicalizeTimestamptzUTC(%q) = (%q, %v), want (%q, true)", endOfDay, got, ok, nextDay)
+	}
+	if got, ok := CanonicalizeTimestampNoTZ(endOfDay); !ok || got != nextDay {
+		t.Errorf("CanonicalizeTimestampNoTZ(%q) = (%q, %v), want (%q, true)", endOfDay, got, ok, nextDay)
+	}
+
 	validCanonical := []string{
 		"2024-02-29T23:59:59.999999Z", // leap year
 		"2000-02-29T00:00:00.000000Z", // 400-year leap year
-		"0000-01-01T00:00:00.000000Z",
+		"0001-01-01T00:00:00.000000Z",
 		"9999-12-31T23:59:59.999999Z",
 	}
 	for _, s := range validCanonical {
@@ -160,20 +173,20 @@ func TestCanonicalTimestampCivilRangeAndYearOverflow(t *testing.T) {
 		}
 	}
 
-	// Year overflow after UTC shift must be rejected to preserve 27-byte bytewise order.
+	// Year overflow/underflow after UTC shift must be rejected to preserve 27-byte bytewise order.
 	for _, overflow := range []string{
 		"9999-12-31T23:59:59-01:00", // shifts to year 10000
-		"0000-01-01T00:00:00+01:00", // shifts to year -1
+		"0001-01-01T00:00:00+01:00", // shifts to year 0000
 	} {
 		if got, ok := CanonicalizeTimestamptzUTC(overflow); ok {
 			t.Errorf("CanonicalizeTimestamptzUTC(%q) = (%q, true), want false (year overflow)", overflow, got)
 		}
 	}
-	// NoTZ strips offsets instead of shifting, so both stay within 0000..9999.
+	// NoTZ strips offsets instead of shifting, so both stay within 0001..9999.
 	if got, ok := CanonicalizeTimestampNoTZ("9999-12-31T23:59:59-01:00"); !ok || got != "9999-12-31T23:59:59.000000Z" {
 		t.Errorf("CanonicalizeTimestampNoTZ max boundary = (%q, %v)", got, ok)
 	}
-	if got, ok := CanonicalizeTimestampNoTZ("0000-01-01T00:00:00+01:00"); !ok || got != "0000-01-01T00:00:00.000000Z" {
+	if got, ok := CanonicalizeTimestampNoTZ("0001-01-01T00:00:00+01:00"); !ok || got != "0001-01-01T00:00:00.000000Z" {
 		t.Errorf("CanonicalizeTimestampNoTZ min boundary = (%q, %v)", got, ok)
 	}
 }
