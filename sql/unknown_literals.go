@@ -610,6 +610,16 @@ func (b *literalBinder) scalar(e *ScalarExpr, base int) {
 		b.scalar(e.Whens[i].Result, base)
 	}
 	switch e.Kind {
+	case ScalarCast:
+		if e.Cast == ScalarCastText && e.Left != nil && e.Left.Kind == ScalarLiteral && e.Left.Value.Kind == OperandString {
+			if t := CastType(e.Cast, e.CastHint); t.IsDateTime() && namesRelativeTime(t, e.Left.Value.Text) {
+				if typed, err := CoerceUnknown(t, e.Left.Value.Text, b.now); err == nil && typed.Text != e.Left.Value.Text {
+					b.clockBound = true
+					typed.Pos = e.Left.Value.Pos
+					e.Left.Value = typed
+				}
+			}
+		}
 	case ScalarBinary:
 		left, right := b.scalarType(e.Left, base), b.scalarType(e.Right, base)
 		switch e.Op {
@@ -725,8 +735,16 @@ func (b *literalBinder) compareOperand(left SQLType, op string, v *Operand, base
 }
 
 func (b *literalBinder) literal(e *ScalarExpr, t SQLType, base int) {
-	if e != nil && e.Kind == ScalarLiteral {
+	if e == nil {
+		return
+	}
+	if e.Kind == ScalarLiteral {
 		b.operand(&e.Value, t, base)
+		return
+	}
+	if e.Kind == ScalarCast && e.Cast == ScalarCastText && e.CastHint == ScalarCastHintOther &&
+		e.Left != nil && e.Left.Kind == ScalarLiteral && e.Left.Value.Kind == OperandString {
+		b.operand(&e.Left.Value, t, base)
 	}
 }
 
