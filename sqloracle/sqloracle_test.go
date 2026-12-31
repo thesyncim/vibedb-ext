@@ -12,6 +12,22 @@ import (
 	"testing"
 )
 
+func TestCheckColumnarPlan(t *testing.T) {
+	if err := checkColumnarPlan([]byte(`{"plan":{"access_path": "columnar_scan", "table":"items"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{
+		`{"plan":{"access_path":"index_scan","table":"columnar_scan"}}`,
+		`{"plan":{"children":[{"access_path":"columnar_scan"}]}}`,
+		`{"plan":{}}`,
+		`{"plan":`,
+	} {
+		if err := checkColumnarPlan([]byte(raw)); err == nil {
+			t.Errorf("accepted invalid columnar plan %s", raw)
+		}
+	}
+}
+
 func TestGeneratorDeterminismAndSQL(t *testing.T) {
 	const seed = 0x51a0_2026_0000_0042
 	g1 := NewGenerator(seed)

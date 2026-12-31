@@ -2,6 +2,7 @@ package sqloracle
 
 import (
 	stdsql "database/sql"
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/rand"
@@ -11,7 +12,7 @@ import (
 
 // encodeCellStrict encodes both the concrete Go type and exact bit-level value
 // of a scanned SQL cell so differential comparisons detect any type drift or
-// representation mismatch between VCSB columnar, VCS1 document, and indexed plans.
+// representation mismatch between columnar, VCS1 document, and indexed plans.
 func encodeCellStrict(v any) string {
 	switch x := v.(type) {
 	case nil:
@@ -345,7 +346,7 @@ func (g *colOracleGen) genQuery(idx int) (query string, ordered bool) {
 		return q, true
 
 	case 4:
-		// Index-targeted queries (exact-index / composite-index on idxDB vs VCSB vs VCS1 brute force).
+		// Index-targeted queries (exact-index / composite-index on idxDB vs columnar and document brute force).
 		idxPred := g.pickStr([]string{
 			fmt.Sprintf("grp = %s", g.pickStr([]string{"-1", "0", "1", "2"})),
 			fmt.Sprintf("grp = %s AND active = %s", g.pickStr([]string{"0", "1", "2"}), g.pickStr([]string{"TRUE", "FALSE"})),
@@ -367,7 +368,7 @@ func (g *colOracleGen) genQuery(idx int) (query string, ordered bool) {
 		return q, false
 
 	default:
-		// Direct vectorized VCSB scan projection & ungrouped aggregates without ORDER BY (multiset).
+		// Direct vectorized columnar scan projection & ungrouped aggregates without ORDER BY (multiset).
 		pred := g.pickStr([]string{
 			fmt.Sprintf("status = %s", g.pickStr([]string{"0", "1", "2", "3"})),
 			fmt.Sprintf("grp = %s", g.pickStr([]string{"-2", "-1", "0", "1", "2", "3"})),
@@ -381,18 +382,31 @@ func (g *colOracleGen) genQuery(idx int) (query string, ordered bool) {
 	}
 }
 
-// RunColumnarVCSBVsDocumentVCS1Seed executes a deterministic differential oracle
-// comparing:
-//  1. colDB: USING columnar ("VCSB") tables
-//  2. docDB: default document ("VCS1") tables without secondary indexes (brute-force scan)
-//  3. idxDB: default document ("VCS1") tables with secondary & composite indexes + ANALYZE
+func checkColumnarPlan(raw []byte) error {
+	var explain struct {
+		Plan struct {
+			AccessPath string `json:"access_path"`
+		} `json:"plan"`
+	}
+	if err := json.Unmarshal(raw, &explain); err != nil {
+		return fmt.Errorf("invalid EXPLAIN result: %w", err)
+	}
+	if explain.Plan.AccessPath != "columnar_scan" {
+		return fmt.Errorf("expected columnar_scan in plan.access_path, got %q: %s", explain.Plan.AccessPath, raw)
+	}
+	return nil
+}
+
+// RunColumnarVsDocumentSeed compares a columnar scan with a document
+// scan and an indexed document plan. The aggregate probe must report
+// columnar_scan as its access path.
 //
 // All three databases execute the exact same DML lifecycle (INSERT, duplicate-PK
 // rejection, UPDATE, DELETE, SAVEPOINT/ROLLBACK TO, full ROLLBACK, TRUNCATE + re-seed)
 // and then execute numQueries randomized queries combining WHERE (nested AND/OR/NOT,
 // IS NULL, IN, BETWEEN, JSONB ->/->>/@>/?), GROUP BY + HAVING + aggregates,
 // Window functions, JOINs, ORDER BY, and LIMIT/OFFSET.
-func RunColumnarVCSBVsDocumentVCS1Seed(docDB, colDB, idxDB *stdsql.DB, seed uint64, numQueries int) error {
+func RunColumnarVsDocumentSeed(docDB, colDB, idxDB *stdsql.DB, seed uint64, numQueries int) error {
 	g := newColOracleGen(seed)
 
 	targets := [3]struct {
@@ -400,7 +414,7 @@ func RunColumnarVCSBVsDocumentVCS1Seed(docDB, colDB, idxDB *stdsql.DB, seed uint
 		db   *stdsql.DB
 	}{
 		{name: "doc_vcs1", db: docDB},
-		{name: "col_vcsb", db: colDB},
+		{name: "columnar", db: colDB},
 		{name: "idx_vcs1", db: idxDB},
 	}
 
@@ -413,7 +427,7 @@ func RunColumnarVCSBVsDocumentVCS1Seed(docDB, colDB, idxDB *stdsql.DB, seed uint
 		return nil
 	}
 
-	// 1. Create identical schemas: docDB/idxDB use VCS1 document storage, colDB uses VCSB columnar storage.
+	// 1. Create identical schemas: docDB/idxDB use VCS1 document storage, colDB uses columnar storage.
 	const itemsSchema = `CREATE TABLE items (
 		id BIGINT PRIMARY KEY,
 		dim_id INTEGER,
@@ -559,13 +573,12 @@ func RunColumnarVCSBVsDocumentVCS1Seed(docDB, colDB, idxDB *stdsql.DB, seed uint
 		return err
 	}
 
-	// Verify EXPLAIN on colDB actually uses columnar_vcsb_scan.
-	var colExplain string
+	var colExplain []byte
 	if err := colDB.QueryRow(`EXPLAIN SELECT SUM(val), COUNT(*) FROM items WHERE status = 1`).Scan(&colExplain); err != nil {
 		return fmt.Errorf("seed=0x%016x colDB EXPLAIN failed: %w", seed, err)
 	}
-	if !strings.Contains(colExplain, `"columnar_vcsb_scan"`) {
-		return fmt.Errorf("seed=0x%016x colDB did not use columnar_vcsb_scan: %s", seed, colExplain)
+	if err := checkColumnarPlan(colExplain); err != nil {
+		return fmt.Errorf("seed=0x%016x colDB: %w", seed, err)
 	}
 
 	compareQuery := func(q string, ordered bool) error {
@@ -575,10 +588,10 @@ func RunColumnarVCSBVsDocumentVCS1Seed(docDB, colDB, idxDB *stdsql.DB, seed uint
 
 		if (docErr != nil) != (colErr != nil) {
 			return &Discrepancy{
-				Oracle:  "VCSB-vs-VCS1",
+				Oracle:  "Columnar-vs-Document",
 				Seed:    seed,
 				Queries: []string{q},
-				Detail:  fmt.Sprintf("error mismatch doc_vcs1=%v vs col_vcsb=%v", docErr, colErr),
+				Detail:  fmt.Sprintf("error mismatch doc_vcs1=%v vs columnar=%v", docErr, colErr),
 			}
 		}
 		if (docErr != nil) != (idxErr != nil) {
@@ -612,7 +625,7 @@ func RunColumnarVCSBVsDocumentVCS1Seed(docDB, colDB, idxDB *stdsql.DB, seed uint
 			return nil
 		}
 
-		if err := checkPair("VCSB-vs-VCS1", docRows, colRows); err != nil {
+		if err := checkPair("Columnar-vs-Document", docRows, colRows); err != nil {
 			return err
 		}
 		if err := checkPair("Indexed-vs-Scan", docRows, idxRows); err != nil {

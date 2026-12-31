@@ -240,7 +240,11 @@ Package `ext` (`import ext "github.com/thesyncim/vibedb-ext"`).
 `import "github.com/thesyncim/vibedb-ext/sqloracle"` (stdlib + `vibekit/bytemap`).
 
 - Generator & types: `ColType` (`ColInteger`, `ColNumeric`, `ColString`, `ColBoolean`), `Column`, `Index`, `Table`, `Schema`, `Generator`, `NewGenerator(seed uint64) *Generator`, `Predicate`, `Discrepancy`
-- Schema & oracles: `ExecSchema`, `CheckTLP`, `CheckTLPGroupBy`, `CheckTLPJoin`, `CheckNoREC`, `RunTLPSeed`, `RunNoRECSeed`, `RunDQPSeed`, `RunDMLMaintenanceSeed`, `RunColumnarVCSBVsDocumentVCS1Seed`
+- Schema & oracles: `ExecSchema`, `CheckTLP`, `CheckTLPGroupBy`, `CheckTLPJoin`, `CheckNoREC`, `RunTLPSeed`, `RunNoRECSeed`, `RunDQPSeed`, `RunDMLMaintenanceSeed`, `RunColumnarVsDocumentSeed`
+
+The columnar oracle reads `plan.access_path` from the aggregate probe’s JSON
+`EXPLAIN` result and requires `columnar_scan`. It compares results against
+both indexed and unindexed document tables.
 
 ## Package `tpch`
 
