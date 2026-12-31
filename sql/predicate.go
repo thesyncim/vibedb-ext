@@ -307,6 +307,7 @@ func (p *Parser) parsePrimary(ctx exprContext) (*Expr, error) {
 		*e = Expr{Kind: ExprExists, Column: -1, Subquery: sub, Pos: pos}
 		return e, nil
 	case p.atKeyword(kwCase), p.atKeyword(kwCast),
+		p.atArrayConstructor(),
 		p.tok.kind == tokNumber, p.tok.kind == tokString,
 		p.tok.kind == tokParam, p.tok.kind == tokPlus, p.tok.kind == tokMinus,
 		p.atKeyword(kwNull):
@@ -907,6 +908,14 @@ func (p *Parser) compareLeafScalarRight(
 	return p.newScalarCompareExpr(op, agg, path, right, operatorPos, pos), nil
 }
 
+func (p *Parser) atArrayConstructor() bool {
+	if p.tok.kind != tokIdent || !tokenTextEqual(p.tok, "ARRAY") {
+		return false
+	}
+	peek := p.lx
+	return peek.next().kind == tokLBracket
+}
+
 func (p *Parser) isRowValuePathStart() bool {
 	if p.tok.kind == tokQuotedIdent {
 		return true
@@ -916,6 +925,9 @@ func (p *Parser) isRowValuePathStart() bool {
 	}
 	switch p.tok.kw {
 	case kwNot, kwExists, kwTrue, kwFalse, kwNull, kwCase, kwCast, kwSelect, kwWith, kwScore:
+		return false
+	}
+	if p.atArrayConstructor() {
 		return false
 	}
 	if _, ok := aggregateOf(p.tok.kw); ok {
