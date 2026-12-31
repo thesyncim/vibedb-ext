@@ -254,3 +254,63 @@ func TestPrintMalformedASTNoPanic(t *testing.T) {
 		t.Fatal("AppendSelect(negative ORDER BY output) succeeded, want UnprintableError")
 	}
 }
+
+func TestScalarCastTextFoldingRespectsHint(t *testing.T) {
+	mustWhere := func(t *testing.T, query string) *Expr {
+		t.Helper()
+		stmt, err := ParseStatement(query)
+		if err != nil {
+			t.Fatalf("ParseStatement(%q): %v", query, err)
+		}
+		if stmt.Select == nil || stmt.Select.Where == nil {
+			t.Fatalf("ParseStatement(%q): missing WHERE", query)
+		}
+		return stmt.Select.Where
+	}
+
+	// Plain text / varchar casts still fold to ExprCompare.
+	for _, q := range []string{
+		`SELECT x FROM t WHERE x = 'abc'::text`,
+		`SELECT x FROM t WHERE x = 'abc'::varchar`,
+		`SELECT x FROM t WHERE TEXT 'abc' = x`,
+		`SELECT x FROM t WHERE x::text = 'abc'`,
+	} {
+		if w := mustWhere(t, q); w.Kind != ExprCompare {
+			t.Errorf("%s: got %v, want ExprCompare", q, w.Kind)
+		}
+	}
+
+	// Valid timestamp/timestamptz ordered/equality comparisons canonicalize and fold.
+	tsWhere := mustWhere(t, `SELECT ts FROM t WHERE ts >= '2024-06-01 14:30:00+02:00'::timestamptz`)
+	if tsWhere.Kind != ExprCompare || tsWhere.Value.Text != "2024-06-01T12:30:00.000000Z" {
+		t.Errorf("timestamptz >= got kind=%v text=%q, want ExprCompare + 2024-06-01T12:30:00.000000Z", tsWhere.Kind, tsWhere.Value.Text)
+	}
+	tsNoTZWhere := mustWhere(t, `SELECT ts FROM t WHERE ts = '2024-06-01 14:30:00+02:00'::timestamp`)
+	if tsNoTZWhere.Kind != ExprCompare || tsNoTZWhere.Value.Text != "2024-06-01T14:30:00.000000Z" {
+		t.Errorf("timestamp = got kind=%v text=%q, want ExprCompare + 2024-06-01T14:30:00.000000Z", tsNoTZWhere.Kind, tsNoTZWhere.Value.Text)
+	}
+
+	// Non-none hints (and failed timestamp canonicalizations) stay on ExprScalarCompare.
+	for _, q := range []string{
+		`SELECT x FROM t WHERE x = 'not-a-ts'::timestamptz`,
+		`SELECT x FROM t WHERE x = 'not-a-ts'::timestamp`,
+		`SELECT x FROM t WHERE x = 'abcd'::char(3)`,
+		`SELECT x FROM t WHERE x = 'abcd'::bpchar`,
+		`SELECT x FROM t WHERE x = 'abcd'::"char"`,
+		`SELECT x FROM t WHERE x = 'abcd'::name`,
+		`SELECT x FROM t WHERE x = '12:34'::time`,
+		`SELECT x FROM t WHERE x = '12:34+02'::timetz`,
+		`SELECT x FROM t WHERE x = '2024-01-01'::date`,
+		`SELECT x FROM t WHERE x = '1 day'::interval`,
+		`SELECT x FROM t WHERE 'abcd'::char(3) = x`,
+		`SELECT x FROM t WHERE 5::char(1) = x`,
+		`SELECT x FROM t WHERE x::char(3) = 'abc'`,
+		`SELECT x FROM t WHERE x::bpchar = 'abc'`,
+		`SELECT x FROM t WHERE x::name = 'abc'`,
+		`SELECT x FROM t WHERE x::date = '2024-01-01'`,
+	} {
+		if w := mustWhere(t, q); w.Kind != ExprScalarCompare {
+			t.Errorf("%s: got %v, want ExprScalarCompare", q, w.Kind)
+		}
+	}
+}

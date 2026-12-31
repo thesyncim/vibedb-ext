@@ -402,27 +402,7 @@ func parsePGJSONPathInto(
 ) ([]string, error) {
 	s = strings.TrimSpace(s)
 	if len(s) >= 2 && s[0] == '{' && s[len(s)-1] == '}' {
-		inner := s[1 : len(s)-1]
-		if inner == "" {
-			return dst, nil
-		}
-		rem := inner
-		for {
-			idx := strings.IndexByte(rem, ',')
-			var part string
-			if idx < 0 {
-				part = rem
-			} else {
-				part = rem[:idx]
-			}
-			part = strings.Trim(strings.TrimSpace(part), `"`)
-			dst = append(dst, part)
-			if idx < 0 {
-				break
-			}
-			rem = rem[idx+1:]
-		}
-		return dst, nil
+		return parsePGArrayPathInto(s[1:len(s)-1], dst, arena, intermediate, charge)
 	}
 	if len(s) >= 2 && s[0] == '[' && s[len(s)-1] == ']' {
 		baseLen := len(dst)
@@ -461,6 +441,143 @@ func parsePGJSONPathInto(
 		return dst, nil
 	}
 	return append(dst, s), nil
+}
+
+func parsePGArrayPathInto(
+	inner string,
+	dst []string,
+	arena *[]byte,
+	intermediate *qcell.IntermediateBudget,
+	charge *int64,
+) ([]string, error) {
+	baseLen := len(dst)
+	i := 0
+	for i < len(inner) && isASCIISpace(inner[i]) {
+		i++
+	}
+	if i == len(inner) {
+		return dst, nil
+	}
+	for {
+		if i >= len(inner) {
+			return dst[:baseLen], fmt.Errorf("%w: malformed JSON path array", ErrScalarType)
+		}
+		if inner[i] == '"' {
+			i++
+			start := i
+			hasEscape := false
+			closed := false
+			for i < len(inner) {
+				b := inner[i]
+				if b == '\\' {
+					if i+1 >= len(inner) {
+						return dst[:baseLen], fmt.Errorf("%w: malformed JSON path array", ErrScalarType)
+					}
+					hasEscape = true
+					i += 2
+					continue
+				}
+				if b == '"' {
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return dst[:baseLen], fmt.Errorf("%w: malformed JSON path array", ErrScalarType)
+			}
+			raw := inner[start:i]
+			i++
+			var elem string
+			if !hasEscape {
+				elem = raw
+			} else {
+				var err error
+				elem, err = unescapePGArrayElem(raw, arena, intermediate, charge)
+				if err != nil {
+					return dst[:baseLen], err
+				}
+			}
+			dst = append(dst, elem)
+			for i < len(inner) && isASCIISpace(inner[i]) {
+				i++
+			}
+			if i == len(inner) {
+				return dst, nil
+			}
+			if inner[i] != ',' {
+				return dst[:baseLen], fmt.Errorf("%w: malformed JSON path array", ErrScalarType)
+			}
+			i++
+			for i < len(inner) && isASCIISpace(inner[i]) {
+				i++
+			}
+			continue
+		}
+		start := i
+		hasEscape := false
+		lastEnd := i
+		for i < len(inner) && inner[i] != ',' {
+			b := inner[i]
+			if b == '\\' {
+				if i+1 >= len(inner) {
+					return dst[:baseLen], fmt.Errorf("%w: malformed JSON path array", ErrScalarType)
+				}
+				hasEscape = true
+				i += 2
+				lastEnd = i
+				continue
+			}
+			if b == '"' {
+				return dst[:baseLen], fmt.Errorf("%w: malformed JSON path array", ErrScalarType)
+			}
+			i++
+			if !isASCIISpace(b) {
+				lastEnd = i
+			}
+		}
+		if lastEnd == start {
+			return dst[:baseLen], fmt.Errorf("%w: malformed JSON path array", ErrScalarType)
+		}
+		raw := inner[start:lastEnd]
+		var elem string
+		if !hasEscape {
+			elem = raw
+		} else {
+			var err error
+			elem, err = unescapePGArrayElem(raw, arena, intermediate, charge)
+			if err != nil {
+				return dst[:baseLen], err
+			}
+		}
+		dst = append(dst, elem)
+		if i == len(inner) {
+			return dst, nil
+		}
+		i++ // ','
+		for i < len(inner) && isASCIISpace(inner[i]) {
+			i++
+		}
+	}
+}
+
+func unescapePGArrayElem(
+	raw string,
+	arena *[]byte,
+	intermediate *qcell.IntermediateBudget,
+	charge *int64,
+) (string, error) {
+	if err := reserveScalarArena(intermediate, charge, arena, int64(len(raw)), "scalar jsonb_set workspace"); err != nil {
+		return "", err
+	}
+	start := len(*arena)
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '\\' && i+1 < len(raw) {
+			i++
+		}
+		*arena = append(*arena, raw[i])
+	}
+	return byteview.String((*arena)[start:len(*arena):len(*arena)]), nil
 }
 
 func trimASCIIBytes(b []byte) []byte {

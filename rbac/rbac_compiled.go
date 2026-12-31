@@ -513,8 +513,11 @@ func (v *rbacSelectVisitor) visit(q *sqlast.SelectStmt) error {
 	return nil
 }
 
+const maxRBACWithDepth = 64
+
 type rbacWithVisitor struct {
 	collector *stmtRBACCollector
+	pending   []*sqlast.Statement
 	fn        func(*sqlast.SelectStmt) error
 }
 
@@ -523,6 +526,12 @@ var rbacWithVisitorPool = memlife.NewPool[rbacWithVisitor](func() *rbacWithVisit
 	v.fn = v.visit
 	return v
 }, func(v *rbacWithVisitor) bool {
+	if cap(v.pending) > 64 {
+		v.pending = nil
+	} else {
+		clear(v.pending)
+		v.pending = v.pending[:0]
+	}
 	v.collector = nil
 	return true
 })
@@ -542,7 +551,7 @@ func (v *rbacWithVisitor) visit(q *sqlast.SelectStmt) error {
 			v.collector.superuser, v.collector.action = true, "WITH"
 			continue
 		}
-		v.collector.populate(sub)
+		v.pending = append(v.pending, sub)
 	}
 	return nil
 }
@@ -661,7 +670,22 @@ func collectStatementRBAC(c *stmtRBACCollector, tree *sqlast.Statement) {
 	c.populate(tree)
 	wv := rbacWithVisitorPool.Get()
 	wv.collector = c
+	wv.pending = wv.pending[:0]
 	_ = sqlast.WalkStatementSelects(tree, wv.fn)
+	start := 0
+	for depth := 0; start < len(wv.pending); depth++ {
+		if depth >= maxRBACWithDepth {
+			c.superuser, c.action = true, "WITH"
+			break
+		}
+		end := len(wv.pending)
+		for i := start; i < end; i++ {
+			sub := wv.pending[i]
+			c.populate(sub)
+			_ = sqlast.WalkStatementSelects(sub, wv.fn)
+		}
+		start = end
+	}
 	rbacWithVisitorPool.Put(wv)
 }
 

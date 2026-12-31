@@ -258,7 +258,7 @@ func (e *Expr) lowerTextPathEquality() {
 	if left.Kind == ScalarLiteral {
 		left, right = right, left
 	}
-	if left.Kind != ScalarCast || left.Cast != ScalarCastText || left.Left == nil ||
+	if left.Kind != ScalarCast || left.Cast != ScalarCastText || left.CastHint != ScalarCastHintNone || left.Left == nil ||
 		left.Left.Kind != ScalarPath || right.Kind != ScalarLiteral || right.Value.Kind != OperandString {
 		return
 	}

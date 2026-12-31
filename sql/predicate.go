@@ -777,10 +777,7 @@ func (p *Parser) parseLeafTail(
 			if err != nil {
 				return nil, err
 			}
-			if folded, ok := right.directTypedConstantOperand(); ok {
-				return p.newPathCompareExpr(op, agg, path, folded, pos), nil
-			}
-			return p.newScalarCompareExpr(op, agg, path, right, 0, pos), nil
+			return p.compareWithScalarRight(op, agg, path, right, 0, pos), nil
 		}
 		if !pathComparison {
 			return nil, p.errHere("expected a literal or '?' on the right side of the comparison")

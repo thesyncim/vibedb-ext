@@ -223,7 +223,8 @@ func (r *State) evalCasePredicate(ctx *EvalCtx, index int32) (Tri, error) {
 						*arena = append(*arena, "false"...)
 					}
 				case KindNumber:
-					*arena = append(*arena, kv.Num...)
+					var numBuf [24]byte
+					*arena = append(*arena, scalarIntNum(kv, &numBuf)...)
 				case KindString:
 					*arena = appendJSONString(*arena, kv.SVal)
 				default:

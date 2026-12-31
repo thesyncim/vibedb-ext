@@ -688,3 +688,97 @@ func TestArrayOverlapsSkipsNulls(t *testing.T) {
 		}
 	}
 }
+
+func TestCaseContainsComputedIntegers(t *testing.T) {
+	var arena []byte
+	ctx := &EvalCtx{Arena: &arena}
+	st := State{
+		Nodes: []Node{
+			{Kind: NodeLiteral, Bound: Scalar{Kind: KindNumber, IsInt: true, IVal: 1}},
+			{Kind: NodeLiteral, Bound: Scalar{Kind: KindNumber, IsInt: true, IVal: 2}},
+			{Kind: NodeLiteral, Bound: Scalar{Kind: KindNumber, IsInt: true, IVal: 3}},
+			{Kind: NodeLiteral, Bound: Scalar{Kind: KindNumber, IsInt: true, IVal: 4}},
+			{Kind: NodeBinary, Op: sqlast.ScalarAdd, Left: 0, Right: 1}, // 1 + 2 = 3 (Num empty)
+			{Kind: NodeBinary, Op: sqlast.ScalarAdd, Left: 2, Right: 3}, // 3 + 4 = 7 (Num empty)
+			{Kind: NodeBinary, Op: sqlast.ScalarAdd, Left: 3, Right: 3}, // 4 + 4 = 8 (Num empty)
+			{Kind: NodeLiteral, Bound: Scalar{Kind: KindContainer, Raw: []byte(`[3,7,9]`)}},
+		},
+		Predicates: []Predicate{
+			{Kind: sqlast.ExprContains, Start: 0, End: 8, Left: 7, Kids: []int32{4}},
+			{Kind: sqlast.ExprContains, Start: 0, End: 8, Left: 7, Kids: []int32{4, 5}},
+			{Kind: sqlast.ExprContains, Start: 0, End: 8, Left: 7, Kids: []int32{4, 6}},
+		},
+	}
+	for i, want := range []Tri{TriTrue, TriTrue, TriFalse} {
+		arena = arena[:0]
+		got, err := st.evalCasePredicate(ctx, int32(i))
+		if err != nil {
+			t.Fatalf("pred[%d] err = %v", i, err)
+		}
+		if got != want {
+			t.Fatalf("pred[%d] = %v, want %v (needle=%q)", i, got, want, string(arena))
+		}
+	}
+}
+
+func TestCompareJSONBObjectKeyLengthOrder(t *testing.T) {
+	tests := []struct {
+		a, b string
+		want int
+	}{
+		{`{"aa":1}`, `{"b":1}`, 1},
+		{`{"b":1}`, `{"aa":1}`, -1},
+		{`{"aa":1}`, `{"ab":1}`, -1},
+		{`{"ab":1}`, `{"aa":1}`, 1},
+		{`{"a":1,"bb":2}`, `{"b":1,"aa":2}`, -1},
+		{`{"a":1,"aa":2}`, `{"a":1,"b":2}`, 1},
+		{`{"aa":1,"b":2}`, `{"b":2,"aa":1}`, 0},
+	}
+	for _, tc := range tests {
+		got, ok := compareJSONBObject([]byte(tc.a), []byte(tc.b))
+		if !ok || got != tc.want {
+			t.Fatalf("compareJSONBObject(%s, %s) = (%d, %v), want (%d, true)", tc.a, tc.b, got, ok, tc.want)
+		}
+	}
+}
+
+func TestParsePGJSONPathInto(t *testing.T) {
+	tests := []struct {
+		in   string
+		want []string
+	}{
+		{`{}`, nil},
+		{`{   }`, nil},
+		{`{a,b}`, []string{"a", "b"}},
+		{`{ a , b }`, []string{"a", "b"}},
+		{`{"a,b","c"}`, []string{"a,b", "c"}},
+		{`{"a\"b\\c","  x  ",""}`, []string{`a"b\c`, "  x  ", ""}},
+		{`{a\,b,c\\d,e\  }`, []string{"a,b", `c\d`, "e "}},
+		{`{"a"}`, []string{"a"}},
+	}
+	var arena []byte
+	var dst []string
+	for _, tc := range tests {
+		arena = arena[:0]
+		got, err := parsePGJSONPathInto(tc.in, dst[:0], &arena, nil, nil)
+		if err != nil {
+			t.Fatalf("parsePGJSONPathInto(%q) err = %v", tc.in, err)
+		}
+		if len(got) != len(tc.want) {
+			t.Fatalf("parsePGJSONPathInto(%q) = %#v, want %#v", tc.in, got, tc.want)
+		}
+		for i := range tc.want {
+			if got[i] != tc.want[i] {
+				t.Fatalf("parsePGJSONPathInto(%q)[%d] = %q, want %q", tc.in, i, got[i], tc.want[i])
+			}
+		}
+	}
+	for _, bad := range []string{
+		`{a,}`, `{,a}`, `{a,,b}`, `{"unterminated}`, `{"a"x}`, `{a"b}`, `{a\}`, `{"a", }`,
+	} {
+		arena = arena[:0]
+		if got, err := parsePGJSONPathInto(bad, dst[:0], &arena, nil, nil); err == nil {
+			t.Fatalf("parsePGJSONPathInto(%q) = %#v, want error", bad, got)
+		}
+	}
+}
