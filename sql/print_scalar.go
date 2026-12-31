@@ -253,9 +253,12 @@ func textTypeName(hint ScalarCastHint) string {
 	if hint == ScalarCastHintTimeTZ {
 		return "timetz"
 	}
+	if hint == ScalarCastHintDate {
+		return "date"
+	}
 	if s := [...]string{
 		ScalarCastHintInterval: "interval", ScalarCastHintTimestamp: "timestamp",
-		ScalarCastHintTimestamptz: "timestamptz", ScalarCastHintOther: "date",
+		ScalarCastHintTimestamptz: "timestamptz", ScalarCastHintOther: "uuid",
 	}[min(hint, ScalarCastHintOther)]; s != "" {
 		return s
 	}

@@ -342,3 +342,90 @@ func TestBindStatementTypesMarksRelativeTemporalCastsClockBound(t *testing.T) {
 		t.Errorf("invalid date cast: got err=%v, want InputError(22007)", err)
 	}
 }
+
+func TestBindStatementTypesDateRangeAndArrayContainsClockBound(t *testing.T) {
+	now := time.Date(2026, 6, 15, 12, 34, 56, 0, time.UTC)
+	columns := literalColumns{
+		"id":  SQLTypeInt4,
+		"dr":  SQLTypeUnknown,
+		"col": SQLTypeArray,
+	}
+
+	// daterange @> date keeps the daterange_contains_date function shape,
+	// resolves relative dates against now, and sets ClockBound.
+	for _, tc := range []struct {
+		sql        string
+		clockBound bool
+		wantText   string
+	}{
+		{`SELECT id FROM t WHERE dr @> 'today'::date`, true, "2026-06-15"},
+		{`SELECT id FROM t WHERE dr @> DATE 'today'`, true, "2026-06-15"},
+		{`SELECT id FROM t WHERE dr @> DATE 'tomorrow'`, true, "2026-06-16"},
+		{`SELECT id FROM t WHERE dr @> 'yesterday'::date`, true, "2026-06-14"},
+		{`SELECT id FROM t WHERE dr @> '2026-01-01'::date`, false, "2026-01-01"},
+		{`SELECT id FROM t WHERE dr @> DATE '2026-01-01'`, false, "2026-01-01"},
+	} {
+		parsed, err := ParseStatement(tc.sql)
+		if err != nil {
+			t.Fatalf("ParseStatement(%q): %v", tc.sql, err)
+		}
+		if err := BindStatementTypes(parsed, columns, nil, now); err != nil {
+			t.Fatalf("BindStatementTypes(%q): %v", tc.sql, err)
+		}
+		if parsed.ClockBound != tc.clockBound {
+			t.Errorf("%s: ClockBound=%v, want %v", tc.sql, parsed.ClockBound, tc.clockBound)
+		}
+		w := parsed.Select.Where
+		if w == nil || w.Kind != ExprScalarTruth || w.ScalarLeft == nil ||
+			w.ScalarLeft.Kind != ScalarFunc || w.ScalarLeft.Value.Text != "daterange_contains_date" ||
+			len(w.ScalarLeft.Whens) != 2 {
+			t.Fatalf("%s: unexpected predicate shape %+v", tc.sql, w)
+		}
+		if got := w.ScalarLeft.Whens[1].Result.Value.Text; got != tc.wantText {
+			t.Errorf("%s: date arg=%q, want %q", tc.sql, got, tc.wantText)
+		}
+		if tc.clockBound {
+			if err := BindStatementTypes(parsed, columns, nil, now); err != nil {
+				t.Fatalf("re-BindStatementTypes(%q): %v", tc.sql, err)
+			}
+			if !parsed.ClockBound {
+				t.Errorf("%s: ClockBound lost on re-bind", tc.sql)
+			}
+		}
+	}
+
+	// col @> ARRAY['today'::date] and standalone SELECT 'today'::date resolve
+	// against now and set ClockBound via ScalarCastHintDate.
+	for _, tc := range []struct {
+		sql        string
+		clockBound bool
+		wantText   string
+	}{
+		{`SELECT id FROM t WHERE col @> ARRAY['today'::date]`, true, "2026-06-15"},
+		{`SELECT id FROM t WHERE col @> ARRAY[DATE 'tomorrow']`, true, "2026-06-16"},
+		{`SELECT id FROM t WHERE col @> ARRAY['2026-01-01'::date]`, false, "2026-01-01"},
+		{`SELECT 'today'::date`, true, "2026-06-15"},
+		{`SELECT '2026-01-01'::date`, false, "2026-01-01"},
+	} {
+		parsed, err := ParseStatement(tc.sql)
+		if err != nil {
+			t.Fatalf("ParseStatement(%q): %v", tc.sql, err)
+		}
+		if err := BindStatementTypes(parsed, columns, nil, now); err != nil {
+			t.Fatalf("BindStatementTypes(%q): %v", tc.sql, err)
+		}
+		if parsed.ClockBound != tc.clockBound {
+			t.Errorf("%s: ClockBound=%v, want %v", tc.sql, parsed.ClockBound, tc.clockBound)
+		}
+		var got string
+		if parsed.Select.Where != nil {
+			arr := parsed.Select.Where.ScalarLeft.Right
+			got = arr.Whens[0].Result.Left.Value.Text
+		} else {
+			got = parsed.Select.Columns[0].Scalar.Left.Value.Text
+		}
+		if got != tc.wantText {
+			t.Errorf("%s: literal text=%q, want %q", tc.sql, got, tc.wantText)
+		}
+	}
+}

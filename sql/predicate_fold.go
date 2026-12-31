@@ -309,6 +309,41 @@ func (p *Parser) parseOperand() (Operand, error) {
 	return Operand{}, p.errHere("expected a literal or '?'")
 }
 
+// parseSignedOperand parses a literal or placeholder operand, also accepting
+// an explicit unary '+' or '-' immediately before a numeric literal where the
+// lexer yields the sign separately from the digits (such as ARRAY[...],
+// UNNEST(ARRAY[...]), and row-value comparisons).
+func (p *Parser) parseSignedOperand() (Operand, error) {
+	if p.tok.kind == tokMinus || p.tok.kind == tokPlus {
+		signPos := p.tok.pos
+		neg := p.tok.kind == tokMinus
+		saveTok, saveLx := p.tok, p.lx
+		p.advance()
+		if p.tok.kind == tokNumber {
+			text := p.tok.text
+			var buf [64]byte
+			out := buf[:0]
+			if neg {
+				if len(text) > 0 && text[0] == '-' {
+					out = append(out, text[1:]...)
+				} else {
+					out = append(out, '-')
+					out = append(out, text...)
+				}
+			} else if len(text) > 0 && text[0] == '+' {
+				out = append(out, text[1:]...)
+			} else {
+				out = append(out, text...)
+			}
+			interned := p.intern(out)
+			p.advance()
+			return Operand{Kind: OperandNumber, Text: interned, Pos: signPos}, nil
+		}
+		p.tok, p.lx = saveTok, saveLx
+	}
+	return p.parseOperand()
+}
+
 // parseTypedOperandAfterHead retains legacy operand lanes (IN, BETWEEN, and
 // DML VALUES) when a BOOL/TEXT cast chain has a final native literal. Chains
 // that require a row-time scalar conversion are refused explicitly instead of

@@ -259,7 +259,7 @@ func (e *ScalarExpr) caseResolution() (target ScalarCastTarget, known, typed boo
 	case ScalarUnary, ScalarAggregate:
 		return ScalarCastNumeric, true, false
 	case ScalarBinary:
-		if e.Op.NullSafeComparison() || e.Op.RangePredicate() {
+		if e.Op.NullSafeComparison() || e.Op.RangePredicate() || e.Op == ScalarContains {
 			return ScalarCastBoolean, true, false
 		}
 		if e.Op.Conditional() {

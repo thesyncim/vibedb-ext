@@ -414,6 +414,9 @@ func (expr *ScalarExpr) CastTypeName() string {
 		if expr.CastHint == ScalarCastHintTimeTZ {
 			return "timetz"
 		}
+		if expr.CastHint == ScalarCastHintDate {
+			return "date"
+		}
 		return "text"
 	case ScalarCastBoolean:
 		return "bool"

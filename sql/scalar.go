@@ -73,6 +73,9 @@ const (
 	ScalarBitOr
 	ScalarBitXor
 	ScalarBitNot
+	// ScalarContains is PostgreSQL's @> jsonb/array/daterange containment operator.
+	// Appended after ScalarBitNot so existing iota values never shift.
+	ScalarContains
 )
 
 // Conditional reports whether op selects among its operands. Variadic SQL
@@ -153,6 +156,10 @@ const (
 	// casts and typed constants from generic text-stored types.
 	ScalarCastHintTime
 	ScalarCastHintTimeTZ
+	// ScalarCastHintDate distinguishes DATE casts and typed constants from
+	// generic text-stored types so relative date literals resolve against the
+	// statement clock regardless of surrounding context.
+	ScalarCastHintDate
 )
 
 // IsTimestamp reports whether h tags a TIMESTAMP or TIMESTAMPTZ cast.

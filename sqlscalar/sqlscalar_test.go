@@ -782,3 +782,197 @@ func TestParsePGJSONPathInto(t *testing.T) {
 		}
 	}
 }
+
+func TestEvalScalarContains(t *testing.T) {
+	if got := scalarOperationName(sqlast.ScalarContains); got != "contains" {
+		t.Fatalf("scalarOperationName(ScalarContains) = %q, want %q", got, "contains")
+	}
+
+	tests := []struct {
+		name        string
+		left, right ScalarValue
+		wantNull    bool
+		want        bool
+		wantErr     bool
+	}{
+		{
+			name:  "jsonb_object_subset",
+			left:  ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`{"a":1,"b":2}`)}},
+			right: ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`{"a":1}`)}},
+			want:  true,
+		},
+		{
+			name:  "jsonb_object_superset_false",
+			left:  ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`{"a":1}`)}},
+			right: ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`{"a":1,"b":2}`)}},
+			want:  false,
+		},
+		{
+			name:  "jsonb_object_nested",
+			left:  ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`{"a":{"x":1,"y":2},"b":3}`)}},
+			right: ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`{"a":{"y":2}}`)}},
+			want:  true,
+		},
+		{
+			name:  "jsonb_object_empty",
+			left:  ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`{"a":1}`)}},
+			right: ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`{}`)}},
+			want:  true,
+		},
+		{
+			name:  "jsonb_object_number_normalization",
+			left:  ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`{"a":1}`)}},
+			right: ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`{"a":1.0}`)}},
+			want:  true,
+		},
+		{
+			name:  "array_subset_unordered",
+			left:  ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`["a","b","c"]`)}},
+			right: ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`["c","a"]`)}},
+			want:  true,
+		},
+		{
+			name:  "array_duplicate_needle",
+			left:  ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`[1,2]`)}},
+			right: ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`[1,1]`)}},
+			want:  true,
+		},
+		{
+			name:  "array_missing_element",
+			left:  ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`["a","b"]`)}},
+			right: ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`["c"]`)}},
+			want:  false,
+		},
+		{
+			name:  "array_empty",
+			left:  ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`[1,2]`)}},
+			right: ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`[]`)}},
+			want:  true,
+		},
+		{
+			name:  "array_null_elem_present",
+			left:  ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`[null,1]`)}},
+			right: ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`[null]`)}},
+			want:  true,
+		},
+		{
+			name:  "array_null_string_vs_json_null",
+			left:  ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`["null"]`)}},
+			right: ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`[null]`)}},
+			want:  false,
+		},
+		{
+			name:  "json_string_container_untyped",
+			left:  ScalarValue{Value: Scalar{Kind: KindString, SVal: `{"a":1,"b":2}`}},
+			right: ScalarValue{Value: Scalar{Kind: KindString, SVal: `{"a":1}`}},
+			want:  true,
+		},
+		{
+			name:     "left_null",
+			left:     nullScalarValue(),
+			right:    ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`["a"]`)}},
+			wantNull: true,
+		},
+		{
+			name:     "right_null",
+			left:     ScalarValue{Value: Scalar{Kind: KindContainer, Raw: []byte(`["a"]`)}},
+			right:    nullScalarValue(),
+			wantNull: true,
+		},
+		{
+			name:     "both_null",
+			left:     nullScalarValue(),
+			right:    nullScalarValue(),
+			wantNull: true,
+		},
+		{
+			name:    "plain_non_json_string_rejected",
+			left:    ScalarValue{Value: Scalar{Kind: KindString, SVal: "hello"}},
+			right:   ScalarValue{Value: Scalar{Kind: KindString, SVal: "he"}},
+			wantErr: true,
+		},
+	}
+
+	var arena []byte
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			arena = arena[:0]
+			st := State{
+				Nodes: []Node{
+					{Kind: NodeLiteral},
+					{Kind: NodeLiteral},
+					{Kind: NodeBinary, Op: sqlast.ScalarContains, Left: 0, Right: 1},
+				},
+				Values: []ScalarValue{tc.left, tc.right, {}},
+			}
+			got, err := st.evalBinaryNode(&st.Nodes[2], &arena, nil, nil, nil)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("evalBinaryNode error: %v", err)
+			}
+			if tc.wantNull {
+				if got.Value.Kind != KindNull {
+					t.Fatalf("got %+v, want NULL", got.Value)
+				}
+				return
+			}
+			if got.Value.Kind != KindBool || got.Value.BVal != tc.want {
+				t.Fatalf("got %+v, want bool %v", got.Value, tc.want)
+			}
+		})
+	}
+
+	// End-to-end check simulating SELECT '{"a":1,"b":2}'::jsonb @> '{"a":1}'::jsonb
+	// and SELECT ARRAY['a','b']::text[] @> ARRAY[$1]::text[].
+	t.Run("cast_jsonb_and_array_build", func(t *testing.T) {
+		arena = arena[:0]
+		var charge int64
+		var st State
+		st.Nodes = []Node{
+			{Kind: NodeLiteral},
+			{Kind: NodeCast, Cast: sqlast.ScalarCastJSON, IsJSONB: true},
+		}
+		lhs, err := st.evalCast(&st.Nodes[1], ScalarValue{Value: Scalar{Kind: KindString, SVal: `{"a":1,"b":2}`}}, &arena, nil, nil, &charge)
+		if err != nil {
+			t.Fatalf("cast lhs jsonb: %v", err)
+		}
+		rhs, err := st.evalCast(&st.Nodes[1], ScalarValue{Value: Scalar{Kind: KindString, SVal: `{"a":1}`}}, &arena, nil, nil, &charge)
+		if err != nil {
+			t.Fatalf("cast rhs jsonb: %v", err)
+		}
+		got, err := st.evalScalarContains(lhs, rhs, &arena)
+		if err != nil || got.Value.Kind != KindBool || !got.Value.BVal {
+			t.Fatalf("jsonb @> = (%+v, %v), want true", got.Value, err)
+		}
+
+		// ARRAY['a','b']::text[] @> ARRAY[$1]::text[]
+		st.Values = []ScalarValue{
+			{Value: Scalar{Kind: KindString, SVal: "a"}},
+			{Value: Scalar{Kind: KindString, SVal: "b"}},
+			{Value: Scalar{Kind: KindString, SVal: "c"}},
+		}
+		arrLeft, err := st.scalarJSONBuildArray([]int32{0, 1}, &arena, nil, &charge)
+		if err != nil {
+			t.Fatalf("build left array: %v", err)
+		}
+		arrHit, err := st.scalarJSONBuildArray([]int32{0}, &arena, nil, &charge)
+		if err != nil {
+			t.Fatalf("build hit array: %v", err)
+		}
+		arrMiss, err := st.scalarJSONBuildArray([]int32{2}, &arena, nil, &charge)
+		if err != nil {
+			t.Fatalf("build miss array: %v", err)
+		}
+		if got, err := st.evalScalarContains(arrLeft, arrHit, &arena); err != nil || got.Value.Kind != KindBool || !got.Value.BVal {
+			t.Fatalf("ARRAY['a','b'] @> ARRAY['a'] = (%+v, %v), want true", got.Value, err)
+		}
+		if got, err := st.evalScalarContains(arrLeft, arrMiss, &arena); err != nil || got.Value.Kind != KindBool || got.Value.BVal {
+			t.Fatalf("ARRAY['a','b'] @> ARRAY['c'] = (%+v, %v), want false", got.Value, err)
+		}
+	})
+}

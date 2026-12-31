@@ -72,7 +72,7 @@ func (p *Parser) parseUnnestTableRef(ref TableRef, pos int) (TableRef, error) {
 				if p.acceptKeyword(kwNull) {
 					flat = append(flat, SetValue{Null: true, Pos: valPos})
 				} else {
-					op, err := p.parseOperand()
+					op, err := p.parseSignedOperand()
 					if err != nil {
 						return ref, err
 					}
@@ -173,13 +173,25 @@ func (p *Parser) unnestArgsAreLiteralArrays() bool {
 			return false
 		}
 		tok = lx.next()
+		expectElem := true
 		for tok.kind != tokRBracket {
-			switch {
-			case tok.kind == tokString, tok.kind == tokNumber, tok.kind == tokParam,
-				tok.kind == tokMinus, tok.kind == tokComma:
-			case tok.kind == tokIdent && (tok.kw == kwNull || tok.kw == kwTrue || tok.kw == kwFalse):
-			default:
-				return false
+			if expectElem {
+				switch {
+				case tok.kind == tokString, tok.kind == tokNumber, tok.kind == tokParam:
+				case tok.kind == tokMinus, tok.kind == tokPlus:
+					if tok = lx.next(); tok.kind != tokNumber {
+						return false
+					}
+				case tok.kind == tokIdent && (tok.kw == kwNull || tok.kw == kwTrue || tok.kw == kwFalse):
+				default:
+					return false
+				}
+				expectElem = false
+			} else {
+				if tok.kind != tokComma {
+					return false
+				}
+				expectElem = true
 			}
 			tok = lx.next()
 		}

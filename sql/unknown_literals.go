@@ -663,6 +663,10 @@ func (b *literalBinder) scalar(e *ScalarExpr, base int) {
 				b.arms(e.Right, e.Op, left, base)
 			}
 		}
+	case ScalarFunc:
+		if e.Value.Text == "daterange_contains_date" && len(e.Whens) == 2 {
+			b.literal(e.Whens[1].Result, SQLTypeDate, base)
+		}
 	case ScalarCase:
 		if e.Left != nil {
 			for i := range e.Whens {
@@ -742,7 +746,8 @@ func (b *literalBinder) literal(e *ScalarExpr, t SQLType, base int) {
 		b.operand(&e.Value, t, base)
 		return
 	}
-	if e.Kind == ScalarCast && e.Cast == ScalarCastText && e.CastHint == ScalarCastHintOther &&
+	if e.Kind == ScalarCast && e.Cast == ScalarCastText &&
+		(e.CastHint == ScalarCastHintOther || e.CastHint == ScalarCastHintDate) &&
 		e.Left != nil && e.Left.Kind == ScalarLiteral && e.Left.Value.Kind == OperandString {
 		b.operand(&e.Left.Value, t, base)
 	}
@@ -794,7 +799,7 @@ func (b *literalBinder) scalarType(e *ScalarExpr, base int) SQLType {
 	}
 	switch e.Kind {
 	case ScalarCast:
-		if e.CastHint == ScalarCastHintOther {
+		if e.CastHint == ScalarCastHintOther || e.CastHint == ScalarCastHintDate {
 			return SQLTypeUnknown
 		}
 	case ScalarLiteral:
