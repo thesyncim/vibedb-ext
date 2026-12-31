@@ -212,6 +212,13 @@ func (r *State) evalBinaryNode(
 		return ScalarValue{}, fmt.Errorf("%w: @@ requires Host", ErrScalarType)
 	case sqlast.ScalarOverlaps:
 		return r.evalScalarOverlaps(left, right)
+	case sqlast.ScalarContains:
+		if r.Host != nil {
+			if out, ok, err := r.Host.EvalBinaryExt(r, node, left, right, arena); ok {
+				return out, err
+			}
+		}
+		return r.evalScalarContains(left, right, arena)
 	case sqlast.ScalarConcat:
 		if r.Host != nil {
 			if out, ok, err := r.Host.EvalBinaryExt(r, node, left, right, arena); ok {
@@ -490,6 +497,8 @@ func scalarOperationName(op sqlast.ScalarOp) string {
 		return "text search match"
 	case sqlast.ScalarOverlaps:
 		return "overlaps"
+	case sqlast.ScalarContains:
+		return "contains"
 	case sqlast.ScalarPositive:
 		return "unary plus"
 	default:

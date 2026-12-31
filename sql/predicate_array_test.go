@@ -171,3 +171,210 @@ func TestPredicateExpressionShapes(t *testing.T) {
 		})
 	}
 }
+
+func TestContainsArrayFastPathAndScalarFallback(t *testing.T) {
+	// Verify iota stability: ScalarContains is appended after ScalarBitNot and
+	// does not widen any existing predicate-category helper.
+	if ScalarContains <= ScalarBitNot {
+		t.Fatalf("ScalarContains (%d) must be after ScalarBitNot (%d)", ScalarContains, ScalarBitNot)
+	}
+	if ScalarContains.RangePredicate() || ScalarContains.Bitwise() || ScalarContains.Conditional() || ScalarContains.VectorDistance() {
+		t.Fatalf("ScalarContains must not be classified under existing ScalarOp helper groups")
+	}
+
+	fastCases := []struct {
+		name     string
+		src      string
+		wantJSON string
+		params   int
+	}{
+		{"strings", `SELECT id FROM t WHERE col @> ARRAY['a', 'b']`, `["a","b"]`, 0},
+		{"negative_int", `SELECT id FROM t WHERE col @> ARRAY[-1]`, `[-1]`, 0},
+		{"spaced_negative_int", `SELECT id FROM t WHERE col @> ARRAY[- 1]`, `[-1]`, 0},
+		{"double_minus_spaced", `SELECT id FROM t WHERE col @> ARRAY[- -1]`, `[1]`, 0},
+		{"positive_int", `SELECT id FROM t WHERE col @> ARRAY[+1]`, `[1]`, 0},
+		{"spaced_positive_int", `SELECT id FROM t WHERE col @> ARRAY[+ 1]`, `[1]`, 0},
+		{"null_elem", `SELECT id FROM t WHERE col @> ARRAY[NULL]`, `[null]`, 0},
+		{"mixed_casts", `SELECT id FROM t WHERE col @> ARRAY['a'::text, '1'::int, 'true'::bool]`, `["a",1,true]`, 0},
+		{"empty_cast", `SELECT id FROM t WHERE col @> ARRAY[]::text[]`, `[]`, 0},
+		{"mixed_with_param", `SELECT id FROM t WHERE col @> ARRAY['a', NULL, -1, ?]`, "", 1},
+	}
+	var p Parser
+	var stmt SelectStmt
+	for _, tc := range fastCases {
+		t.Run("fast_"+tc.name, func(t *testing.T) {
+			if err := p.Parse(&stmt, tc.src); err != nil {
+				t.Fatalf("Parse(%q): %v", tc.src, err)
+			}
+			checkStatementInvariants(t, &stmt)
+			if stmt.Params != tc.params {
+				t.Fatalf("Params = %d, want %d", stmt.Params, tc.params)
+			}
+			if stmt.Where == nil || stmt.Where.Kind != ExprContains {
+				t.Fatalf("Where = %+v, want ExprContains", stmt.Where)
+			}
+			if tc.params > 0 {
+				if len(stmt.Where.List) != 4 || stmt.Where.List[1].Kind != OperandNull || stmt.Where.List[2].Text != "-1" || stmt.Where.List[3].Kind != OperandParam {
+					t.Fatalf("List = %+v", stmt.Where.List)
+				}
+			} else if stmt.Where.Value.Kind != OperandJSON || stmt.Where.Value.Text != tc.wantJSON {
+				t.Fatalf("Value = %+v, want OperandJSON(%q)", stmt.Where.Value, tc.wantJSON)
+			}
+		})
+	}
+
+	// Verify warm parse zero-alloc for fast path with negative/NULL elements.
+	fastSrc := `SELECT id FROM t WHERE col @> ARRAY[-1, NULL, 'a']`
+	run := func() {
+		if err := p.Parse(&stmt, fastSrc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	run()
+	if n := testing.AllocsPerRun(100, run); n != 0 {
+		t.Fatalf("%s: %g allocations, want 0", fastSrc, n)
+	}
+
+	fallbackCases := []struct {
+		name   string
+		src    string
+		params int
+	}{
+		{"add_expr", `SELECT id FROM t WHERE col @> ARRAY[1 + 2]`, 0},
+		{"func_expr", `SELECT id FROM t WHERE col @> ARRAY[lower('A')]`, 0},
+		{"concat_expr", `SELECT id FROM t WHERE col @> ARRAY['a' || 'b']`, 0},
+		{"col_expr", `SELECT id FROM t WHERE col @> ARRAY[other_col]`, 0},
+		{"date_cast", `SELECT id FROM t WHERE col @> ARRAY['today'::date]`, 0},
+		{"trailing_array_cast", `SELECT id FROM t WHERE col @> ARRAY['a', 1 + 2]::text[]`, 0},
+		{"trailing_jsonb_cast", `SELECT id FROM t WHERE col @> ARRAY['a', 1 + 2]::jsonb`, 0},
+		{"param_before_computed", `SELECT id FROM t WHERE col @> ARRAY[?, 1 + 2]`, 1},
+		{"param_and_computed_and_and", `SELECT id FROM t WHERE col @> ARRAY[1, 2 + 3] AND x = 1`, 0},
+		{"paren_double_minus", `SELECT id FROM t WHERE col @> ARRAY[-(-1)]`, 0},
+		{"scalar_array_cast_param", `SELECT ARRAY['a', 'b']::text[] @> ARRAY[?]::text[]`, 1},
+		{"scalar_jsonb_cast", `SELECT '{"a":1,"b":2}'::jsonb @> '{"a":1}'::jsonb`, 0},
+	}
+	for _, tc := range fallbackCases {
+		t.Run("scalar_"+tc.name, func(t *testing.T) {
+			parsed, err := Parse(tc.src)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", tc.src, err)
+			}
+			checkStatementInvariants(t, parsed)
+			if parsed.Params != tc.params {
+				t.Fatalf("Params = %d, want %d", parsed.Params, tc.params)
+			}
+			var sc *ScalarExpr
+			if parsed.Where != nil {
+				w := parsed.Where
+				if w.Kind == ExprAnd {
+					w = w.Kids[0]
+				}
+				if w.Kind != ExprScalarTruth || w.Negated {
+					t.Fatalf("Where = %+v, want ExprScalarTruth", w)
+				}
+				sc = w.ScalarLeft
+			} else if len(parsed.Columns) == 1 && parsed.Columns[0].Scalar != nil {
+				c := parsed.Columns[0].Scalar
+				if c.Kind == ScalarPredicate && c.Predicate() != nil && c.Predicate().Kind == ExprScalarTruth {
+					sc = c.Predicate().ScalarLeft
+				}
+			}
+			if sc == nil || sc.Kind != ScalarBinary || sc.Op != ScalarContains {
+				t.Fatalf("expected ScalarContains for %q, got %+v", tc.src, sc)
+			}
+			if gotType := ScalarType(sc); gotType != SQLTypeBool {
+				t.Fatalf("ScalarType(%q) = %v, want SQLTypeBool", tc.src, gotType)
+			}
+			if printed, err := AppendSelect(nil, parsed); err != nil {
+				t.Fatalf("AppendSelect(%q): %v", tc.src, err)
+			} else if _, err := Parse(string(printed)); err != nil {
+				t.Fatalf("re-parse printed %q (from %q): %v", printed, tc.src, err)
+			}
+		})
+	}
+
+	// Verify CASE WHEN col @> ARRAY[1 + 2] THEN 1 ELSE 0 END.
+	caseStmt, err := Parse(`SELECT CASE WHEN col @> ARRAY[1 + 2] THEN 1 ELSE 0 END FROM t`)
+	if err != nil {
+		t.Fatalf("Parse CASE WHEN contains: %v", err)
+	}
+	checkStatementInvariants(t, caseStmt)
+	caseExpr := caseStmt.Columns[0].Scalar
+	if caseExpr == nil || caseExpr.Kind != ScalarCase || len(caseExpr.Whens) != 1 {
+		t.Fatalf("unexpected CASE AST: %+v", caseExpr)
+	}
+	whenPred := caseExpr.Whens[0].Predicate
+	if whenPred == nil || whenPred.Kind != ExprScalarTruth || whenPred.ScalarLeft == nil || whenPred.ScalarLeft.Op != ScalarContains {
+		t.Fatalf("unexpected CASE WHEN predicate: %+v", whenPred)
+	}
+}
+
+func TestUnnestAndRowValueSignedNumericLiterals(t *testing.T) {
+	unnestCases := []struct {
+		sql  string
+		want []string
+	}{
+		{`SELECT x FROM UNNEST(ARRAY[-1, +2, - 3, NULL]) AS u(x)`, []string{"-1", "2", "-3", "NULL"}},
+		{`SELECT x FROM UNNEST(ARRAY[+1, -2]) AS u(x)`, []string{"1", "-2"}},
+	}
+	for _, tc := range unnestCases {
+		stmt, err := Parse(tc.sql)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", tc.sql, err)
+		}
+		checkStatementInvariants(t, stmt)
+		if len(stmt.From) != 1 || stmt.From[0].Kind != RelationDerived || stmt.From[0].Query == nil || stmt.From[0].Query.Set == nil ||
+			stmt.From[0].Query.Set.Root == nil || stmt.From[0].Query.Set.Root.Values == nil {
+			t.Fatalf("%q: unexpected FROM %+v", tc.sql, stmt.From)
+		}
+		rows := stmt.From[0].Query.Set.Root.Values.Rows
+		if len(rows) != len(tc.want) {
+			t.Fatalf("%q: got %d rows, want %d", tc.sql, len(rows), len(tc.want))
+		}
+		for i, want := range tc.want {
+			v := rows[i].Values[0]
+			if want == "NULL" {
+				if !v.Null {
+					t.Fatalf("%q[%d]: got %+v, want NULL", tc.sql, i, v)
+				}
+				continue
+			}
+			if v.Null || v.Operand.Kind != OperandNumber || v.Operand.Text != want {
+				t.Fatalf("%q[%d]: got %+v, want number %q", tc.sql, i, v, want)
+			}
+		}
+	}
+
+	rowCases := []struct {
+		sql  string
+		want [2]string
+	}{
+		{`SELECT id FROM t WHERE (a, b) = (-1, 2)`, [2]string{"-1", "2"}},
+		{`SELECT id FROM t WHERE (a, b) = (- 1, +2)`, [2]string{"-1", "2"}},
+		{`SELECT id FROM t WHERE (a, b) = (+1, - 2)`, [2]string{"1", "-2"}},
+		{`SELECT id FROM t WHERE (a, b) = (NULL, -1)`, [2]string{"NULL", "-1"}},
+	}
+	for _, tc := range rowCases {
+		stmt, err := Parse(tc.sql)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", tc.sql, err)
+		}
+		checkStatementInvariants(t, stmt)
+		if stmt.Where == nil || stmt.Where.Kind != ExprAnd || len(stmt.Where.Kids) != 2 {
+			t.Fatalf("%q: unexpected WHERE %+v", tc.sql, stmt.Where)
+		}
+		for i, want := range tc.want {
+			kid := stmt.Where.Kids[i]
+			if want == "NULL" {
+				if kid.Kind != ExprScalarCompare || kid.ScalarRight == nil || kid.ScalarRight.Kind != ScalarNull {
+					t.Fatalf("%q[%d]: got %+v, want ScalarNull compare", tc.sql, i, kid)
+				}
+				continue
+			}
+			if kid.Kind != ExprCompare || kid.Value.Kind != OperandNumber || kid.Value.Text != want {
+				t.Fatalf("%q[%d]: got %+v, want number %q", tc.sql, i, kid, want)
+			}
+		}
+	}
+}

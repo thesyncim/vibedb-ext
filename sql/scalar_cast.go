@@ -26,7 +26,7 @@ var scalarTypeSpecs = [...]scalarTypeSpec{
 	{"regconfig", ScalarCastText, ScalarCastHintOther, true, false, false, false},
 	{"regclass", ScalarCastText, ScalarCastHintOther, true, false, false, false},
 	{"uuid", ScalarCastText, ScalarCastHintOther, true, false, false, false},
-	{"date", ScalarCastText, ScalarCastHintOther, true, true, true, false},
+	{"date", ScalarCastText, ScalarCastHintDate, true, true, true, false},
 	{"time", ScalarCastText, ScalarCastHintTime, true, true, true, false},
 	{"timetz", ScalarCastText, ScalarCastHintTimeTZ, true, true, true, false},
 	{"daterange", ScalarCastText, ScalarCastHintOther, true, false, false, false},

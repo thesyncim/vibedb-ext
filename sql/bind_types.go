@@ -939,7 +939,7 @@ func ScalarType(e *ScalarExpr) SQLType {
 				return ArithmeticType(l, r)
 			}
 			return SQLTypeInt8
-		case ScalarDistinct, ScalarNotDistinct:
+		case ScalarDistinct, ScalarNotDistinct, ScalarContains:
 			return SQLTypeBool
 		}
 	case ScalarCase:

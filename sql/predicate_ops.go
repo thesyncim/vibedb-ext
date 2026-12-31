@@ -437,7 +437,7 @@ func (p *Parser) wrapNegated(expr *Expr, pos int, negated bool) *Expr {
 }
 
 // parseContainsTail parses '@>' and its right-hand operand.
-func (p *Parser) parseContainsTail(agg AggKind, path *PathExpr, pos int) (*Expr, error) {
+func (p *Parser) parseContainsTail(ctx exprContext, agg AggKind, path *PathExpr, pos int) (*Expr, error) {
 	if agg != AggNone {
 		return nil, p.errHere("containment does not apply to an aggregate, whose result is a number")
 	}
@@ -451,28 +451,52 @@ func (p *Parser) parseContainsTail(agg AggKind, path *PathExpr, pos int) (*Expr,
 	// optional ::text[] / ::jsonb cast). Constant arrays lower directly to a
 	// canonical JSON array needle so they share the exact indexed @> path; arrays
 	// containing '?' placeholders preserve their operand list for bind-time JSON
-	// assembly.
+	// assembly. Computed elements or non-simple element casts (e.g. ::date)
+	// fall back to ScalarContains over the full scalar ARRAY[...] expression.
 	if i+5 <= len(p.lx.src) && equalFoldASCII(p.lx.src[i:i+5], "ARRAY") &&
 		(i+5 == len(p.lx.src) || !isIdentPart(p.lx.src[i+5])) {
 		p.advance() // ARRAY
 		arrPos := p.tok.pos
+		saveTok, saveLx, saveParams := p.tok, p.lx, p.params
 		p.advance() // '['
 		if err := p.expect(tokLBracket, "'[' after ARRAY"); err != nil {
 			return nil, err
 		}
 		start := len(p.opScratch)
 		hasParam := false
+		fallback := false
 		if p.tok.kind != tokRBracket {
 			for {
-				v, err := p.parseOperand()
-				if err != nil {
-					p.opScratch = p.opScratch[:start]
-					return nil, err
+				if !p.atSimpleContainsArrayElement() {
+					fallback = true
+					break
 				}
-				v, err = p.consumeOptionalArrayElementCast(v)
-				if err != nil {
-					p.opScratch = p.opScratch[:start]
-					return nil, err
+				var v Operand
+				var err error
+				if p.atKeyword(kwNull) {
+					v = Operand{Kind: OperandNull, Pos: p.tok.pos}
+					p.advance()
+				} else {
+					v, err = p.parseSignedOperand()
+					if err != nil {
+						p.opScratch = p.opScratch[:start]
+						return nil, err
+					}
+				}
+				if p.tok.kind == tokDoubleColon {
+					if !p.atSimpleContainsElementCasts() {
+						fallback = true
+						break
+					}
+					v, err = p.consumeOptionalArrayElementCast(v)
+					if err != nil {
+						p.opScratch = p.opScratch[:start]
+						return nil, err
+					}
+				}
+				if p.tok.kind != tokComma && p.tok.kind != tokRBracket {
+					fallback = true
+					break
 				}
 				if v.Kind == OperandParam {
 					hasParam = true
@@ -487,6 +511,19 @@ func (p *Parser) parseContainsTail(agg AggKind, path *PathExpr, pos int) (*Expr,
 				}
 				p.advance()
 			}
+		}
+		if fallback {
+			p.opScratch = p.opScratch[:start]
+			p.tok, p.lx, p.params = saveTok, saveLx, saveParams
+			right, err := p.parseScalarExpression(scalarContextForPredicate(ctx))
+			if err != nil {
+				return nil, err
+			}
+			cmp := p.newScalar(ScalarBinary, opPos)
+			cmp.Op = ScalarContains
+			cmp.Left = p.scalarFromColumn(ResultColumn{Path: path, Pos: pos})
+			cmp.Right = right
+			return p.newScalarTruth(cmp, false, pos), nil
 		}
 		if err := p.expect(tokRBracket, "']' after ARRAY[...]"); err != nil {
 			p.opScratch = p.opScratch[:start]
@@ -609,6 +646,56 @@ func (p *Parser) buildDateRangeContainsPredicate(fnName string, path *PathExpr, 
 	arms[1] = ScalarWhen{Result: right, Pos: right.Pos}
 	fn.Whens = arms
 	return p.newScalarTruth(fn, false, pos)
+}
+
+func (p *Parser) atSimpleContainsArrayElement() bool {
+	switch p.tok.kind {
+	case tokString, tokNumber, tokParam:
+		return true
+	case tokMinus, tokPlus:
+		peek := p.lx
+		return peek.next().kind == tokNumber
+	case tokIdent:
+		return p.tok.kw == kwTrue || p.tok.kw == kwFalse || p.tok.kw == kwNull
+	default:
+		return false
+	}
+}
+
+func (p *Parser) atSimpleContainsElementCasts() bool {
+	tok := p.tok
+	peek := p.lx
+	for tok.kind == tokDoubleColon {
+		tok = peek.next()
+		if tok.kind == tokIdent && equalFoldASCII(tok.text, "pg_catalog") {
+			if tok = peek.next(); tok.kind != tokDot {
+				return false
+			}
+			tok = peek.next()
+		}
+		if tok.kind != tokIdent || !isSimpleArrayElementCastType(tok.text) {
+			return false
+		}
+		tok = peek.next()
+		if tok.kind == tokLParen || tok.kind == tokLBracket {
+			return false
+		}
+	}
+	return true
+}
+
+func isSimpleArrayElementCastType(name string) bool {
+	return equalFoldASCII(name, "text") || equalFoldASCII(name, "varchar") ||
+		equalFoldASCII(name, "bpchar") || equalFoldASCII(name, "name") ||
+		equalFoldASCII(name, "char") || equalFoldASCII(name, "character") ||
+		equalFoldASCII(name, "bool") || equalFoldASCII(name, "boolean") ||
+		equalFoldASCII(name, "int") || equalFoldASCII(name, "int2") ||
+		equalFoldASCII(name, "int4") || equalFoldASCII(name, "int8") ||
+		equalFoldASCII(name, "integer") || equalFoldASCII(name, "smallint") ||
+		equalFoldASCII(name, "bigint") || equalFoldASCII(name, "numeric") ||
+		equalFoldASCII(name, "decimal") || equalFoldASCII(name, "real") ||
+		equalFoldASCII(name, "float4") || equalFoldASCII(name, "float8") ||
+		equalFoldASCII(name, "double")
 }
 
 // containsCast is the type a '@>' operand was cast to.

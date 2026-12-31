@@ -605,6 +605,9 @@ func (p *Parser) parseScalarCondition(
 	if p.tok.kind == tokOverlaps {
 		return p.parseScalarBinaryTruthTail(ctx, left, pos, ScalarOverlaps)
 	}
+	if p.tok.kind == tokContains {
+		return p.parseScalarBinaryTruthTail(ctx, left, pos, ScalarContains)
+	}
 	if p.tok.kind == tokTSMatch {
 		return p.parseScalarBinaryTruthTail(ctx, left, pos, ScalarTSMatch)
 	}
@@ -693,7 +696,7 @@ func (p *Parser) parseLeafTail(
 		}
 	}
 	if p.tok.kind == tokContains {
-		return p.parseContainsTail(agg, path, pos)
+		return p.parseContainsTail(ctx, agg, path, pos)
 	}
 	if p.tok.kind == tokOverlaps {
 		if agg != AggNone {
@@ -990,7 +993,7 @@ func (p *Parser) parseRowValueComparison(ctx exprContext, firstPath *PathExpr, p
 			p.advance()
 		} else {
 			var err error
-			v, err = p.parseOperand()
+			v, err = p.parseSignedOperand()
 			if err != nil {
 				return nil, err
 			}

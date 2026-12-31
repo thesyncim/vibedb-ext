@@ -244,6 +244,7 @@ var binaryTruthOps = [...]struct {
 	{ScalarDistinct, "IS DISTINCT FROM"},
 	{ScalarNotDistinct, "IS NOT DISTINCT FROM"},
 	{ScalarOverlaps, "&&"},
+	{ScalarContains, "@>"},
 	{ScalarTSMatch, "@@"},
 }
 

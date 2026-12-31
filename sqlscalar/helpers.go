@@ -349,6 +349,52 @@ func (s *State) evalScalarOverlaps(left, right ScalarValue) (ScalarValue, error)
 	return ScalarValue{}, fmt.Errorf("%w: && requires daterange or JSON array operands", ErrScalarType)
 }
 
+func rawJSONBytesForContains(v ScalarValue, arena *[]byte) []byte {
+	if len(v.Value.Raw) > 0 {
+		return v.Value.Raw
+	}
+	if (v.Direct || v.Exact) && len(v.Cell.Raw) > 0 {
+		return v.Cell.Raw
+	}
+	if v.Direct && v.Cell.Flag != CellMissing {
+		start := len(*arena)
+		*arena = v.Cell.AppendJSON(*arena)
+		return (*arena)[start:]
+	}
+	if v.Value.Kind == KindString {
+		s := trimSQLSpace(v.Value.SVal)
+		if len(s) > 0 && (s[0] == '{' || s[0] == '[' || s[0] == '"') {
+			return byteview.Bytes(s)
+		}
+		return nil
+	}
+	start := len(*arena)
+	*arena = appendScalarJSON(*arena, v)
+	return (*arena)[start:]
+}
+
+func (s *State) evalScalarContains(left, right ScalarValue, arena *[]byte) (ScalarValue, error) {
+	if left.isNull() || right.isNull() {
+		return nullScalarValue(), nil
+	}
+	lRaw := rawJSONBytesForContains(left, arena)
+	rRaw := rawJSONBytesForContains(right, arena)
+	if len(lRaw) == 0 || len(rRaw) == 0 {
+		return ScalarValue{}, fmt.Errorf("%w: @> requires daterange, JSONB, or array operands", ErrScalarType)
+	}
+	tapes := scalarJSONTapePool.Get()
+	defer scalarJSONTapePool.Put(tapes)
+	haystack, err := buildPooledJSONIndex(&tapes.haystack, lRaw)
+	if err != nil {
+		return ScalarValue{}, fmt.Errorf("%w: @> requires daterange, JSONB, or array operands", ErrScalarType)
+	}
+	needle, err := buildPooledJSONIndex(&tapes.needle, rRaw)
+	if err != nil {
+		return ScalarValue{}, fmt.Errorf("%w: @> requires daterange, JSONB, or array operands", ErrScalarType)
+	}
+	return ScalarValue{Value: Scalar{Kind: KindBool, BVal: haystack.Root().Contains(needle.Root())}}, nil
+}
+
 var errStopEach = fmt.Errorf("stop")
 
 // Exported convenience helpers for callers checking the package's pure layer.

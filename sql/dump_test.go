@@ -623,6 +623,8 @@ func dumpScalarOp(op ScalarOp) string {
 		return "<#>"
 	case ScalarOverlaps:
 		return "&&"
+	case ScalarContains:
+		return "@>"
 	case ScalarSubscript:
 		return "[]"
 	case ScalarTSMatch:
