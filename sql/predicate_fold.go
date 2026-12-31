@@ -26,19 +26,23 @@ func (p *Parser) compareWithScalarRight(
 		right.Left.Kind == ScalarLiteral && right.Left.Value.Kind == OperandString {
 		val := right.Left.Value
 		val.Type = right.castLiteralType()
+		if right.CastHint == ScalarCastHintNone {
+			return p.newPathCompareExpr(op, agg, path, val, pos)
+		}
 		if op >= OpEq && op <= OpGe {
 			switch right.CastHint {
 			case ScalarCastHintTimestamptz:
 				if canon, ok := CanonicalizeTimestamptzUTC(val.Text); ok {
 					val.Text = canon
+					return p.newPathCompareExpr(op, agg, path, val, pos)
 				}
 			case ScalarCastHintTimestamp:
 				if canon, ok := CanonicalizeTimestampNoTZ(val.Text); ok {
 					val.Text = canon
+					return p.newPathCompareExpr(op, agg, path, val, pos)
 				}
 			}
 		}
-		return p.newPathCompareExpr(op, agg, path, val, pos)
 	}
 	return p.newScalarCompareExpr(op, agg, path, right, operatorPos, pos)
 }
@@ -117,6 +121,9 @@ func (e *ScalarExpr) foldTypedConstantOperand() (Operand, bool, bool) {
 	if e.Kind != ScalarCast ||
 		(e.Cast != ScalarCastText && e.Cast != ScalarCastBoolean) {
 		return Operand{}, false, false
+	}
+	if e.Cast == ScalarCastText && e.CastHint != ScalarCastHintNone {
+		return Operand{}, true, false
 	}
 	value, typed, ok := e.Left.foldTypedConstantOperand()
 	if !ok {

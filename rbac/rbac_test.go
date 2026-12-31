@@ -598,3 +598,48 @@ func runStoreCASTest(t *testing.T, ctx context.Context, st RBACStore) {
 		t.Fatalf("SaveCAS 1->2 failed: %v", err)
 	}
 }
+
+func TestExtractStatementRBACNestedMutationCTE(t *testing.T) {
+	hasCheck := func(plan StatementRBACPlan, table string, want sqlast.TablePrivilege) bool {
+		for _, c := range plan.Checks {
+			if c.Table == table && c.Priv&uint8(want) == uint8(want) {
+				return true
+			}
+		}
+		return false
+	}
+
+	stmt, err := sqlast.ParseStatement(
+		`WITH a AS (INSERT INTO pub WITH b AS (DELETE FROM secret RETURNING *) SELECT * FROM b) SELECT * FROM a`,
+	)
+	if err != nil {
+		t.Fatalf("ParseStatement: %v", err)
+	}
+	plan := ExtractStatementRBAC(stmt)
+	if !plan.WritesInWith {
+		t.Fatalf("expected WritesInWith=true, got %+v", plan)
+	}
+	if !hasCheck(plan, "pub", sqlast.PrivInsert) {
+		t.Fatalf("expected INSERT check on pub, got %+v", plan.Checks)
+	}
+	if !hasCheck(plan, "secret", sqlast.PrivDelete) {
+		t.Fatalf("expected DELETE check on secret, got %+v", plan.Checks)
+	}
+
+	// Verify depth limit fails closed with Superuser=true.
+	deepSQL := "SELECT * FROM c0"
+	for i := range maxRBACWithDepth + 1 {
+		next := "SELECT * FROM pub"
+		if i > 0 {
+			next = deepSQL
+		}
+		deepSQL = "WITH c" + string(rune('a'+i%26)) + " AS (INSERT INTO pub " + next + ") SELECT * FROM c" + string(rune('a'+i%26))
+	}
+	deepStmt, err := sqlast.ParseStatement(deepSQL)
+	if err == nil {
+		deepPlan := ExtractStatementRBAC(deepStmt)
+		if !deepPlan.Superuser {
+			t.Fatalf("expected Superuser=true when nested MutationSQL exceeds depth %d, got %+v", maxRBACWithDepth, deepPlan)
+		}
+	}
+}

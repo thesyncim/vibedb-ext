@@ -357,7 +357,10 @@ func compareJSONBObject(a, b []byte) (int, bool) {
 		return cmp.Compare(len(ma), len(mb)), true
 	}
 	for i := range ma {
-		// PG compares stored key-order pairs using C-collation byte comparison.
+		// PG compares stored key-order pairs using (len(key), key bytes) C-collation order.
+		if c := cmp.Compare(len(ma[i].keyBuf), len(mb[i].keyBuf)); c != 0 {
+			return c, true
+		}
 		if c := cmp.Compare(ma[i].keyBuf, mb[i].keyBuf); c != 0 {
 			return c, true
 		}
