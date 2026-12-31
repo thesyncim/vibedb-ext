@@ -310,6 +310,7 @@ func (p *Parser) parsePrimary(ctx exprContext) (*Expr, error) {
 		p.atArrayConstructor(),
 		p.tok.kind == tokNumber, p.tok.kind == tokString,
 		p.tok.kind == tokParam, p.tok.kind == tokPlus, p.tok.kind == tokMinus,
+		p.tok.kind == tokRegexMatch,
 		p.atKeyword(kwNull):
 		return p.parseScalarCondition(ctx, nil, p.tok.pos)
 	case p.atKeyword(kwTrue) || p.atKeyword(kwFalse):
@@ -325,7 +326,7 @@ func (p *Parser) parsePrimary(ctx exprContext) (*Expr, error) {
 			notPredTail = next.kind == tokIdent &&
 				(next.kw == kwIn || next.kw == kwBetween || next.kw == kwLike || next.kw == kwIlike || next.kw == kwSimilar)
 		}
-		if _, isCmp := comparisonOp(p.tok.kind); isCmp || p.atKeyword(kwIs) || p.atKeyword(kwIn) || p.atKeyword(kwBetween) ||
+		if _, isCmp := comparisonOp(p.tok.kind); isCmp || scalarContinues(p.tok) || p.atKeyword(kwIs) || p.atKeyword(kwIn) || p.atKeyword(kwBetween) ||
 			p.atKeyword(kwLike) || p.atKeyword(kwIlike) || p.atKeyword(kwSimilar) || notPredTail {
 			left := p.newScalar(ScalarLiteral, pos)
 			left.Value = value
@@ -772,7 +773,7 @@ func (p *Parser) parseLeafTail(
 			return p.newScalarCompareExpr(op, agg, path, right, operatorPos, pos), nil
 		}
 		if isCast {
-			right, err := p.parseScalarTypecasts(sc, scalarWhere)
+			right, err := p.continueScalarExpression(sc, scalarContextForPredicate(ctx))
 			if err != nil {
 				return nil, err
 			}
@@ -790,7 +791,7 @@ func (p *Parser) parseLeafTail(
 	// only with '(', so a bare score is a field reference exactly like an
 	// unkeyworded identifier. Without this, WHERE id=score misparses as a
 	// constant-operand violation instead of reaching schema analysis.
-	if pathComparison &&
+	if pathComparison && !p.atArrayConstructor() &&
 		(p.tok.kind == tokQuotedIdent ||
 			p.tok.kind == tokIdent && (p.tok.kw == kwNone || p.tok.kw == kwScore)) {
 		right, err := p.parsePath(false)
@@ -843,7 +844,9 @@ func (p *Parser) parseLeafTail(
 		}
 		return nil, p.errHere("a comparison parenthesis must contain a SELECT subquery")
 	}
-	if p.atKeyword(kwCase) || p.atKeyword(kwCast) || p.tok.kind == tokPlus || p.tok.kind == tokMinus || p.atKeyword(kwNull) {
+	if p.atKeyword(kwCase) || p.atKeyword(kwCast) || p.atArrayConstructor() ||
+		p.tok.kind == tokPlus || p.tok.kind == tokMinus || p.tok.kind == tokRegexMatch ||
+		p.atKeyword(kwNull) {
 		right, err := p.parseScalarExpression(scalarContextForPredicate(ctx))
 		if err != nil {
 			return nil, err

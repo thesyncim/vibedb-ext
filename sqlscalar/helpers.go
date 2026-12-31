@@ -325,8 +325,14 @@ func (s *State) evalScalarOverlaps(left, right ScalarValue) (ScalarValue, error)
 	if len(lRaw) >= 2 && lRaw[0] == '[' && len(rRaw) >= 2 && rRaw[0] == '[' {
 		overlap := false
 		_ = vibejson.EachArray(lRaw, func(_ int, le vibejson.RawValue) error {
+			if le.Kind() == document.Null {
+				return nil
+			}
 			lb := le.Bytes()
 			_ = vibejson.EachArray(rRaw, func(_ int, re vibejson.RawValue) error {
+				if re.Kind() == document.Null {
+					return nil
+				}
 				if byteview.String(lb) == byteview.String(re.Bytes()) {
 					overlap = true
 					return errStopEach

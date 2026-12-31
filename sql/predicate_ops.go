@@ -205,7 +205,11 @@ func (p *Parser) atSimpleInOperand() bool {
 	if _, _, known := scalarTypedStringHead(p.tok); known {
 		peek := p.lx
 		next := peek.next()
-		if next.kind == tokString || (equalFoldASCII(p.tok.text, "pg_catalog") && next.kind == tokDot) {
+		if next.kind == tokString {
+			after := peek.next()
+			return after.kind == tokComma || after.kind == tokRParen || after.kind == tokDoubleColon
+		}
+		if equalFoldASCII(p.tok.text, "pg_catalog") && next.kind == tokDot {
 			return true
 		}
 		if equalFoldASCII(p.tok.text, "timestamp") && next.kind == tokIdent &&
@@ -216,7 +220,8 @@ func (p *Parser) atSimpleInOperand() bool {
 			if t.kind == tokIdent && equalFoldASCII(t.text, "time") &&
 				z.kind == tokIdent && equalFoldASCII(z.text, "zone") &&
 				lit.kind == tokString {
-				return true
+				after := peek.next()
+				return after.kind == tokComma || after.kind == tokRParen || after.kind == tokDoubleColon
 			}
 		}
 		return false
