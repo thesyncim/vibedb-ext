@@ -96,7 +96,7 @@ func canonicalizeTimestamp(s string, noTZ bool) (string, bool) {
 		return InfiniteTimestamp(s)
 	}
 	utc := t.UTC()
-	if y := utc.Year(); y < 0 || y > 9999 {
+	if y := utc.Year(); y < 1 || y > 9999 {
 		return "", false
 	}
 	var buf [len(CanonicalTimestamptzLayout)]byte
@@ -105,7 +105,7 @@ func canonicalizeTimestamp(s string, noTZ bool) (string, bool) {
 
 // CanonicalizeTimestamptzUTC parses s and returns its fixed-width UTC
 // microsecond spelling (shifting any timezone offset to UTC). Results whose
-// UTC year falls outside [0000, 9999] are rejected so the 27-byte fixed-width
+// UTC year falls outside [0001, 9999] are rejected so the 27-byte fixed-width
 // bytewise-orderable invariant always holds. If s is already canonical, it
 // returns s without allocating.
 func CanonicalizeTimestamptzUTC(s string) (string, bool) {
@@ -115,7 +115,7 @@ func CanonicalizeTimestamptzUTC(s string) (string, bool) {
 // CanonicalizeTimestampNoTZ parses s using PostgreSQL TIMESTAMP WITHOUT TIME
 // ZONE semantics (discarding any timezone offset rather than shifting to UTC)
 // and returns its fixed-width microsecond spelling. Results whose year falls
-// outside [0000, 9999] are rejected. If s is already canonical, it returns s
+// outside [0001, 9999] are rejected. If s is already canonical, it returns s
 // without allocating.
 func CanonicalizeTimestampNoTZ(s string) (string, bool) {
 	return canonicalizeTimestamp(s, true)
