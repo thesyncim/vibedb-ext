@@ -128,7 +128,7 @@ func (r *State) evalCasePredicate(ctx *EvalCtx, index int32) (Tri, error) {
 	case sqlast.ExprIsMissing:
 		value = boolTri(left.Direct && left.Cell.Flag == CellMissing)
 	case sqlast.ExprIn:
-		if left.Value.Kind == KindNull {
+		if left.isNull() {
 			if len(node.Kids) == 0 {
 				value = TriFalse
 			} else {
@@ -138,7 +138,7 @@ func (r *State) evalCasePredicate(ctx *EvalCtx, index int32) (Tri, error) {
 			hasNull, matched := false, false
 			for _, kid := range node.Kids {
 				right := r.Values[kid]
-				if right.Value.Kind == KindNull {
+				if right.isNull() {
 					hasNull = true
 					continue
 				}
@@ -179,7 +179,7 @@ func (r *State) evalCasePredicate(ctx *EvalCtx, index int32) (Tri, error) {
 		}
 	case sqlast.ExprLike, sqlast.ExprRegex:
 		right := r.Values[node.Right]
-		if left.Value.Kind == KindNull || right.Value.Kind == KindNull {
+		if left.isNull() || right.isNull() {
 			value = TriUnknown
 			break
 		}
@@ -235,8 +235,10 @@ func (r *State) evalCasePredicate(ctx *EvalCtx, index int32) (Tri, error) {
 			needleRaw = (*arena)[start:]
 		} else {
 			right := r.Values[node.Right]
-			if right.Value.Kind == KindNull {
+			if right.isNull() {
 				needleNull = true
+			} else if right.Value.Kind == KindNull {
+				needleRaw = jsonbScalarValue(right).Raw
 			} else if right.Value.Kind != KindString {
 				return TriFalse, &ScalarTypeError{
 					Pos: node.Pos, Operation: "'@>' operand",
@@ -246,14 +248,16 @@ func (r *State) evalCasePredicate(ctx *EvalCtx, index int32) (Tri, error) {
 				needleRaw = byteview.Bytes(right.Value.SVal)
 			}
 		}
-		if needleNull || left.Value.Kind == KindNull {
+		if needleNull || left.isNull() {
 			value = TriUnknown
 		} else {
 			raw := left.Value.Raw
 			if len(raw) == 0 && left.Direct && left.Cell.Flag != CellMissing {
 				raw = left.Cell.Raw
 			}
-			if len(raw) == 0 && left.Value.Kind != KindNull {
+			if len(raw) == 0 && left.Exact && left.Value.Kind == KindNull {
+				raw = jsonNullLiteral
+			} else if len(raw) == 0 && !left.isNull() {
 				start := len(*arena)
 				*arena = left.Cell.AppendJSON(*arena)
 				raw = (*arena)[start:]
@@ -279,12 +283,14 @@ func (r *State) evalCasePredicate(ctx *EvalCtx, index int32) (Tri, error) {
 	case sqlast.ExprArrayQuant:
 		value = r.evalArrayQuantNode(node, left.Value)
 	case sqlast.ExprJSONExists:
-		if left.Value.Kind == KindNull {
+		if left.isNull() {
 			value = TriUnknown
 		} else {
 			raw := left.Value.Raw
 			if left.Value.Kind == KindString {
 				raw = byteview.Bytes(left.Value.SVal)
+			} else if len(raw) == 0 && left.Exact && left.Value.Kind == KindNull {
+				raw = jsonNullLiteral
 			}
 			var keysBuf [4]Scalar
 			keys, unknown, err := r.evalCaseJSONKeys(node, keysBuf[:0])
@@ -307,7 +313,7 @@ func (r *State) evalCasePredicate(ctx *EvalCtx, index int32) (Tri, error) {
 			}
 		}
 	case sqlast.ExprScalarTruth:
-		if left.Value.Kind == KindNull {
+		if left.isNull() {
 			value = TriUnknown
 		} else if left.Value.Kind != KindBool {
 			return TriFalse, &ScalarTypeError{
@@ -319,7 +325,7 @@ func (r *State) evalCasePredicate(ctx *EvalCtx, index int32) (Tri, error) {
 		}
 	default:
 		right := r.Values[node.Right]
-		if left.Value.Kind == KindNull || right.Value.Kind == KindNull {
+		if left.isNull() || right.isNull() {
 			value = TriUnknown
 		} else if node.PathCompare {
 			var err error
@@ -327,13 +333,13 @@ func (r *State) evalCasePredicate(ctx *EvalCtx, index int32) (Tri, error) {
 				return TriUnknown, fmt.Errorf("%w: path comparison requires Host", ErrScalarType)
 			}
 			value, err = r.Host.CompareSQLPathScalarsSemantic(
-				node.Sem, node.Pos, left.Value, Op(node.Op), right.Value,
+				node.Sem, node.Pos, jsonbScalarValue(left), Op(node.Op), jsonbScalarValue(right),
 			)
 			if err != nil {
 				return TriFalse, err
 			}
 		} else if node.Sem == SemanticJSONB {
-			value = boolTri(acceptSign(compareJSONBScalars(left.Value, right.Value), Op(node.Op)))
+			value = boolTri(acceptSign(compareJSONBScalars(jsonbScalarValue(left), jsonbScalarValue(right)), Op(node.Op)))
 		} else if err := scalarCaseComparable(
 			left, node.LeftDom, right, node.RightDom, node.Pos,
 		); err != nil {
@@ -350,24 +356,24 @@ func (r *State) evalCasePredicate(ctx *EvalCtx, index int32) (Tri, error) {
 
 func (r *State) evalCaseJSONKeys(node *Predicate, dst []Scalar) ([]Scalar, bool, error) {
 	if len(node.Kids) == 0 {
-		kv := r.Values[node.Right].Value
-		if kv.Kind == KindNull {
+		kv := r.Values[node.Right]
+		if kv.isNull() {
 			return nil, true, nil
 		}
-		if kv.Kind != KindString {
-			return nil, false, &ScalarTypeError{Pos: node.Pos, Operation: "JSONB key existence", Left: valueTypeOfScalar(kv), Right: TypeString}
+		if kv.Value.Kind != KindString {
+			return nil, false, &ScalarTypeError{Pos: node.Pos, Operation: "JSONB key existence", Left: valueTypeOfScalar(kv.Value), Right: TypeString}
 		}
-		return append(dst, kv), false, nil
+		return append(dst, kv.Value), false, nil
 	}
 	for _, kid := range node.Kids {
-		kv := r.Values[kid].Value
-		if kv.Kind == KindNull {
+		kv := r.Values[kid]
+		if kv.isNull() {
 			return nil, true, nil
 		}
-		if kv.Kind != KindString {
-			return nil, false, &ScalarTypeError{Pos: node.Pos, Operation: "JSONB key existence", Left: valueTypeOfScalar(kv), Right: TypeString}
+		if kv.Value.Kind != KindString {
+			return nil, false, &ScalarTypeError{Pos: node.Pos, Operation: "JSONB key existence", Left: valueTypeOfScalar(kv.Value), Right: TypeString}
 		}
-		dst = append(dst, kv)
+		dst = append(dst, kv.Value)
 	}
 	return dst, false, nil
 }
@@ -378,12 +384,12 @@ func (r *State) compareCaseOperand(node *Predicate, left, right ScalarValue, rig
 			return 0, err
 		}
 	}
-	return compareSemantic(node.Sem, left.Value, right.Value), nil
+	return compareSemantic(node.Sem, jsonbScalarValue(left), jsonbScalarValue(right)), nil
 }
 
 func (r *State) evalCaseBound(node *Predicate, left ScalarValue, boundIdx int32, upper bool) (Tri, error) {
 	bound := r.Values[boundIdx]
-	if left.Value.Kind == KindNull || bound.Value.Kind == KindNull {
+	if left.isNull() || bound.isNull() {
 		return TriUnknown, nil
 	}
 	cmp, err := r.compareCaseOperand(node, left, bound, boundIdx)
@@ -405,11 +411,11 @@ func scalarCaseEqualSemantic(
 	expected CaseDomain,
 	pos int,
 ) (bool, error) {
-	if left.Value.Kind == KindNull || right.Value.Kind == KindNull {
+	if left.isNull() || right.isNull() {
 		return false, nil
 	}
 	if sem == SemanticJSONB {
-		return compareJSONBScalars(left.Value, right.Value) == 0, nil
+		return compareJSONBScalars(jsonbScalarValue(left), jsonbScalarValue(right)) == 0, nil
 	}
 	if err := validateScalarCaseComparisonValue(
 		right, rightDomain, expected, pos,
@@ -428,11 +434,11 @@ func checkScalarCaseDomain(
 	op string,
 	pos int,
 ) error {
-	if value.Value.Kind == KindNull || expected == CaseDomainAny || expected == CaseDomainNull {
+	if value.isNull() || expected == CaseDomainAny || expected == CaseDomainNull {
 		return nil
 	}
 	if actual == CaseDomainAny {
-		actual = scalarValueDomain(value.Value)
+		actual = scalarValDomain(value)
 	}
 	if actual == expected {
 		return nil
@@ -460,10 +466,10 @@ func scalarCaseComparable(
 ) error {
 	liveLeft, liveRight := leftDomain, rightDomain
 	if liveLeft == CaseDomainAny {
-		liveLeft = scalarValueDomain(left.Value)
+		liveLeft = scalarValDomain(left)
 	}
 	if liveRight == CaseDomainAny {
-		liveRight = scalarValueDomain(right.Value)
+		liveRight = scalarValDomain(right)
 	}
 	if liveLeft == liveRight {
 		return nil
@@ -514,6 +520,21 @@ func buildPooledJSONIndex(buf *[]vibejson.IndexEntry, src []byte) (vibejson.Inde
 		}
 		need = next
 	}
+}
+
+func jsonbScalarValue(v ScalarValue) Scalar {
+	s := v.Value
+	if v.Exact && s.Kind == KindNull && len(s.Raw) == 0 {
+		s.Raw = jsonNullLiteral
+	}
+	return s
+}
+
+func scalarValDomain(value ScalarValue) CaseDomain {
+	if value.Exact && value.Value.Kind == KindNull {
+		return CaseDomainJSON
+	}
+	return scalarValueDomain(value.Value)
 }
 
 func scalarValueDomain(value Scalar) CaseDomain {
