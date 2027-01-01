@@ -94,7 +94,7 @@ func (r *State) evalNodes(
 			}
 		case NodeBoolean:
 			value = r.Values[node.Left]
-			if value.Value.Kind != KindNull && value.Value.Kind != KindBool {
+			if !value.isNull() && value.Value.Kind != KindBool {
 				err = &ScalarTypeError{Pos: node.Pos, Operation: "Boolean predicate", Left: valueTypeOfScalar(value.Value), Right: TypeBool}
 				break
 			}
@@ -633,14 +633,7 @@ func (r *State) evalPredicate(index int32) Tri {
 		if lv.isNull() || rv.isNull() {
 			out = TriUnknown
 		} else if node.Sem != SemanticDefault {
-			left, right := lv.Value, rv.Value
-			if lv.Exact && left.Kind == KindNull && len(left.Raw) == 0 {
-				left.Raw = jsonNullLiteral
-			}
-			if rv.Exact && right.Kind == KindNull && len(right.Raw) == 0 {
-				right.Raw = jsonNullLiteral
-			}
-			out = boolTri(acceptSign(compareSemantic(node.Sem, left, right), Op(node.Op)))
+			out = boolTri(acceptSign(compareSemantic(node.Sem, jsonbScalarValue(lv), jsonbScalarValue(rv)), Op(node.Op)))
 		} else if lv.Value.Kind == KindNumber && rv.Value.Kind == KindNumber && lv.Value.IsInt && rv.Value.IsInt {
 			var sign int
 			if lv.Value.IVal < rv.Value.IVal {

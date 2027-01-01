@@ -121,6 +121,235 @@ func TestJSONBNullVsSQLNull(t *testing.T) {
 			t.Fatalf("cast jsonb null to jsonb = (%+v, %v), want Exact null", jb, err)
 		}
 	})
+
+	// evalCasePredicate / NodePredicate / evalCase / NodeBoolean paths.
+	t.Run("case_eval_predicates", func(t *testing.T) {
+		// Node layout:
+		//   0: jsonb 'null' (via NodeDependency with JSONStep + NullCell)
+		//   1: jsonb 'null' (via NodeCast 'null' AS jsonb)
+		//   2: jsonb 'null' with empty Raw (via NodeDependency with JSONStep + Cell{Kind:KindNull})
+		//   3: SQL NULL (NodeNull)
+		//   4: jsonb '[]'
+		//   5: jsonb '1'
+		//   6: jsonb '[1, null]'
+		//   7: text '%'
+		//   8: text 'a'
+		//   9: jsonb '{"a":1}'
+		//  10: text 'hit'
+		//  11: text 'miss'
+		//  12: jsonb 'null' raw empty cell check (same as 0, kept for explicit CAST text)
+		deps := sliceDeps{
+			{qcell.NullCell()},
+			{{Kind: qcell.KindNull}},
+		}
+		var arena []byte
+		makeState := func(preds []Predicate) State {
+			return State{
+				Nodes: []Node{
+					{Kind: NodeDependency, Dependency: 0, JSONStep: true},
+					{Kind: NodeLiteral, Bound: Scalar{Kind: KindString, SVal: "null"}},
+					{Kind: NodeDependency, Dependency: 1, JSONStep: true},
+					{Kind: NodeNull},
+					{Kind: NodeLiteral, Bound: Scalar{Kind: KindContainer, Raw: []byte("[]")}, IsJSON: true},
+					{Kind: NodeLiteral, Bound: Scalar{Kind: KindContainer, Raw: []byte("1")}, IsJSON: true},
+					{Kind: NodeLiteral, Bound: Scalar{Kind: KindContainer, Raw: []byte("[1, null]")}, IsJSON: true},
+					{Kind: NodeLiteral, Bound: Scalar{Kind: KindString, SVal: "%"}},
+					{Kind: NodeLiteral, Bound: Scalar{Kind: KindString, SVal: "a"}},
+					{Kind: NodeLiteral, Bound: Scalar{Kind: KindContainer, Raw: []byte(`{"a":1}`)}, IsJSON: true},
+					{Kind: NodeLiteral, Bound: Scalar{Kind: KindString, SVal: "hit"}},
+					{Kind: NodeLiteral, Bound: Scalar{Kind: KindString, SVal: "miss"}},
+					{Kind: NodeCast, Cast: sqlast.ScalarCastJSON, IsJSONB: true, Left: 1},
+					{Kind: NodeLiteral, Bound: Scalar{Kind: KindString, SVal: "1"}},
+				},
+				Predicates: preds,
+			}
+		}
+
+		// Use index 12 (cast 'null' AS jsonb) and 0 (dependency exact null) and 2 (empty raw exact null).
+		const (
+			idxJSONNullDep      = 0
+			idxJSONNullEmptyRaw = 2
+			idxSQLNull          = 3
+			idxEmptyArr         = 4
+			idxOne              = 5
+			idxArrWithNull      = 6
+			idxPct              = 7
+			idxKeyA             = 8
+			idxObjA             = 9
+			idxHit              = 10
+			idxMiss             = 11
+			idxJSONNullCast     = 12
+			idxOneStr           = 13
+		)
+
+		predCases := []struct {
+			name    string
+			pred    Predicate
+			want    Tri
+			wantErr bool
+		}{
+			// Comparisons
+			{"eq_json_null_cast", Predicate{Kind: sqlast.ExprCompare, Op: sqlast.CmpOp(Eq), Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullCast, Right: idxJSONNullCast}, TriTrue, false},
+			{"eq_json_null_dep", Predicate{Kind: sqlast.ExprCompare, Op: sqlast.CmpOp(Eq), Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullDep, Right: idxJSONNullCast}, TriTrue, false},
+			{"eq_json_null_empty_raw", Predicate{Kind: sqlast.ExprCompare, Op: sqlast.CmpOp(Eq), Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullEmptyRaw, Right: idxJSONNullCast}, TriTrue, false},
+			{"empty_arr_lt_json_null", Predicate{Kind: sqlast.ExprCompare, Op: sqlast.CmpOp(Lt), Sem: SemanticJSONB, Start: 0, End: 13, Left: idxEmptyArr, Right: idxJSONNullCast}, TriTrue, false},
+			{"json_null_lt_empty_arr", Predicate{Kind: sqlast.ExprCompare, Op: sqlast.CmpOp(Lt), Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullCast, Right: idxEmptyArr}, TriFalse, false},
+			{"empty_arr_lt_json_null_empty_raw", Predicate{Kind: sqlast.ExprCompare, Op: sqlast.CmpOp(Lt), Sem: SemanticJSONB, Start: 0, End: 13, Left: idxEmptyArr, Right: idxJSONNullEmptyRaw}, TriTrue, false},
+			{"sql_null_eq_json_null", Predicate{Kind: sqlast.ExprCompare, Op: sqlast.CmpOp(Eq), Sem: SemanticJSONB, Start: 0, End: 13, Left: idxSQLNull, Right: idxJSONNullCast}, TriUnknown, false},
+			{"json_null_eq_sql_null", Predicate{Kind: sqlast.ExprCompare, Op: sqlast.CmpOp(Eq), Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullCast, Right: idxSQLNull}, TriUnknown, false},
+			// IS NULL / IS NOT NULL
+			{"json_null_is_null", Predicate{Kind: sqlast.ExprScalarIsNull, Start: 0, End: 13, Left: idxJSONNullCast}, TriFalse, false},
+			{"json_null_is_not_null", Predicate{Kind: sqlast.ExprScalarIsNull, Negated: true, Start: 0, End: 13, Left: idxJSONNullCast}, TriTrue, false},
+			{"sql_null_is_null", Predicate{Kind: sqlast.ExprScalarIsNull, Start: 0, End: 13, Left: idxSQLNull}, TriTrue, false},
+			// IN / NOT IN
+			{"json_null_in_has_json_null", Predicate{Kind: sqlast.ExprIn, Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullCast, Kids: []int32{idxOne, idxJSONNullDep}}, TriTrue, false},
+			{"json_null_in_no_match", Predicate{Kind: sqlast.ExprIn, Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullCast, Kids: []int32{idxOne, idxEmptyArr}}, TriFalse, false},
+			{"json_null_in_with_sql_null", Predicate{Kind: sqlast.ExprIn, Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullCast, Kids: []int32{idxOne, idxSQLNull}}, TriUnknown, false},
+			{"sql_null_in_has_json_null", Predicate{Kind: sqlast.ExprIn, Sem: SemanticJSONB, Start: 0, End: 13, Left: idxSQLNull, Kids: []int32{idxOne, idxJSONNullCast}}, TriUnknown, false},
+			{"json_null_not_in_no_match", Predicate{Kind: sqlast.ExprIn, Negated: true, Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullCast, Kids: []int32{idxOne, idxEmptyArr}}, TriTrue, false},
+			{"json_null_not_in_has_json_null", Predicate{Kind: sqlast.ExprIn, Negated: true, Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullCast, Kids: []int32{idxOne, idxJSONNullDep}}, TriFalse, false},
+			// BETWEEN
+			{"json_null_between_empty_arr_and_one", Predicate{Kind: sqlast.ExprBetween, Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullCast, Kids: []int32{idxEmptyArr, idxOne}}, TriTrue, false},
+			{"empty_arr_between_json_null_and_one", Predicate{Kind: sqlast.ExprBetween, Sem: SemanticJSONB, Start: 0, End: 13, Left: idxEmptyArr, Kids: []int32{idxJSONNullCast, idxOne}}, TriFalse, false},
+			{"json_null_between_sql_null_and_one", Predicate{Kind: sqlast.ExprBetween, Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullCast, Kids: []int32{idxSQLNull, idxOne}}, TriUnknown, false},
+			{"sql_null_between_empty_arr_and_one", Predicate{Kind: sqlast.ExprBetween, Sem: SemanticJSONB, Start: 0, End: 13, Left: idxSQLNull, Kids: []int32{idxEmptyArr, idxOne}}, TriUnknown, false},
+			// LIKE / REGEX
+			{"json_null_like_pct", Predicate{Kind: sqlast.ExprLike, Start: 0, End: 13, Left: idxJSONNullCast, Right: idxPct}, TriFalse, false},
+			{"sql_null_like_pct", Predicate{Kind: sqlast.ExprLike, Start: 0, End: 13, Left: idxSQLNull, Right: idxPct}, TriUnknown, false},
+			{"text_like_json_null_err", Predicate{Kind: sqlast.ExprLike, Start: 0, End: 13, Left: idxKeyA, Right: idxJSONNullCast}, TriFalse, true},
+			// CONTAINS (@>)
+			{"arr_contains_json_null", Predicate{Kind: sqlast.ExprContains, Start: 0, End: 13, Left: idxArrWithNull, Right: idxJSONNullCast}, TriTrue, false},
+			{"json_null_contains_json_null", Predicate{Kind: sqlast.ExprContains, Start: 0, End: 13, Left: idxJSONNullCast, Right: idxJSONNullDep}, TriTrue, false},
+			{"json_null_contains_one", Predicate{Kind: sqlast.ExprContains, Start: 0, End: 14, Left: idxJSONNullCast, Right: idxOneStr}, TriFalse, false},
+			{"sql_null_contains_json_null", Predicate{Kind: sqlast.ExprContains, Start: 0, End: 13, Left: idxSQLNull, Right: idxJSONNullCast}, TriUnknown, false},
+			{"arr_contains_sql_null", Predicate{Kind: sqlast.ExprContains, Start: 0, End: 13, Left: idxArrWithNull, Right: idxSQLNull}, TriUnknown, false},
+			// JSONExists (?)
+			{"json_null_exists_key", Predicate{Kind: sqlast.ExprJSONExists, Start: 0, End: 13, Left: idxJSONNullCast, Right: idxKeyA}, TriFalse, false},
+			{"sql_null_exists_key", Predicate{Kind: sqlast.ExprJSONExists, Start: 0, End: 13, Left: idxSQLNull, Right: idxKeyA}, TriUnknown, false},
+			{"obj_exists_json_null_key_err", Predicate{Kind: sqlast.ExprJSONExists, Start: 0, End: 13, Left: idxObjA, Right: idxJSONNullCast}, TriFalse, true},
+			// ExprScalarTruth
+			{"json_null_truth_err", Predicate{Kind: sqlast.ExprScalarTruth, Start: 0, End: 13, Left: idxJSONNullCast}, TriFalse, true},
+			{"sql_null_truth_unknown", Predicate{Kind: sqlast.ExprScalarTruth, Start: 0, End: 13, Left: idxSQLNull}, TriUnknown, false},
+		}
+
+		for _, tc := range predCases {
+			t.Run(tc.name, func(t *testing.T) {
+				arena = arena[:0]
+				var charge int64
+				st := makeState([]Predicate{tc.pred})
+				ctx := &EvalCtx{Deps: deps, Row: 0, Arena: &arena, Charge: &charge}
+				got, err := st.evalCasePredicate(ctx, 0)
+				if tc.wantErr {
+					if !errors.Is(err, ErrScalarType) {
+						t.Fatalf("got err=%v, want ErrScalarType", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("unexpected err=%v", err)
+				}
+				if got != tc.want {
+					t.Fatalf("got %v, want %v", got, tc.want)
+				}
+			})
+		}
+
+		// Simple CASE: CASE 'null'::jsonb WHEN 'null'::jsonb THEN 'hit' ELSE 'miss' END -> 'hit'
+		t.Run("simple_case_json_null", func(t *testing.T) {
+			arena = arena[:0]
+			st := makeState(nil)
+			st.Cases = []Case{{
+				Simple:      true,
+				Sem:         SemanticJSONB,
+				Domain:      CaseDomainString,
+				SimpleDom:   CaseDomainJSON,
+				SelectorDom: CaseDomainJSON,
+				Selector:    CaseRange{Start: 0, End: 13, Root: idxJSONNullCast},
+				ArmStart:    0,
+				ArmCount:    1,
+				Fallback:    CaseRange{Start: idxMiss, End: idxMiss + 1, Root: idxMiss},
+				FallbackDom: CaseDomainString,
+			}}
+			st.CaseArms = []CaseArm{{
+				Match:     CaseRange{Start: 0, End: 13, Root: idxJSONNullDep},
+				MatchDom:  CaseDomainJSON,
+				Result:    CaseRange{Start: idxHit, End: idxHit + 1, Root: idxHit},
+				ResultDom: CaseDomainString,
+			}}
+			var charge int64
+			ctx := &EvalCtx{Deps: deps, Row: 0, Arena: &arena, Charge: &charge}
+			got, err := st.evalCase(ctx, &Node{CaseIndex: 0})
+			if err != nil || got.Value.SVal != "hit" {
+				t.Fatalf("simple CASE 'null'::jsonb = (%+v, %v), want 'hit'", got, err)
+			}
+
+			// SQL NULL selector does not match JSON 'null'.
+			st.Cases[0].Selector = CaseRange{Start: idxSQLNull, End: idxSQLNull + 1, Root: idxSQLNull}
+			got, err = st.evalCase(ctx, &Node{CaseIndex: 0})
+			if err != nil || got.Value.SVal != "miss" {
+				t.Fatalf("simple CASE NULL::jsonb = (%+v, %v), want 'miss'", got, err)
+			}
+		})
+
+		// Searched CASE returning 'null'::jsonb with CaseDomainJSON and dynamic ResultDom.
+		t.Run("searched_case_returns_json_null", func(t *testing.T) {
+			arena = arena[:0]
+			st := makeState([]Predicate{
+				{Kind: sqlast.ExprCompare, Op: sqlast.CmpOp(Eq), Sem: SemanticJSONB, Start: 0, End: 13, Left: idxJSONNullCast, Right: idxJSONNullDep},
+			})
+			st.Cases = []Case{{
+				Domain:      CaseDomainJSON,
+				ArmStart:    0,
+				ArmCount:    1,
+				Fallback:    CaseRange{Start: idxEmptyArr, End: idxEmptyArr + 1, Root: idxEmptyArr},
+				FallbackDom: CaseDomainJSON,
+			}}
+			st.CaseArms = []CaseArm{{
+				Condition: 0,
+				Result:    CaseRange{Start: 0, End: 13, Root: idxJSONNullCast},
+				ResultDom: CaseDomainAny,
+			}}
+			var charge int64
+			ctx := &EvalCtx{Deps: deps, Row: 0, Arena: &arena, Charge: &charge}
+			got, err := st.evalCase(ctx, &Node{CaseIndex: 0})
+			if err != nil {
+				t.Fatalf("searched CASE err = %v", err)
+			}
+			if got.isNull() || string(got.Value.Raw) != "null" {
+				t.Fatalf("searched CASE = %+v, want Exact json null", got)
+			}
+		})
+
+		// NodeBoolean rejects 'null'::jsonb as non-boolean while accepting SQL NULL.
+		t.Run("node_boolean_rejects_json_null", func(t *testing.T) {
+			arena = arena[:0]
+			st := State{
+				Nodes: []Node{
+					{Kind: NodeLiteral, Bound: Scalar{Kind: KindString, SVal: "null"}},
+					{Kind: NodeCast, Cast: sqlast.ScalarCastJSON, IsJSONB: true, Left: 0},
+					{Kind: NodeBoolean, Left: 1},
+				},
+			}
+			var charge int64
+			if err := st.evalNodes(deps, 0, 0, len(st.Nodes), &arena, nil, nil, &charge, nil); !errors.Is(err, ErrScalarType) {
+				t.Fatalf("NodeBoolean('null'::jsonb) err = %v, want ErrScalarType", err)
+			}
+
+			arena = arena[:0]
+			stNull := State{
+				Nodes: []Node{
+					{Kind: NodeNull},
+					{Kind: NodeBoolean, Left: 0},
+				},
+			}
+			if err := stNull.evalNodes(deps, 0, 0, len(stNull.Nodes), &arena, nil, nil, nil, nil); err != nil {
+				t.Fatalf("NodeBoolean(NULL) err = %v, want nil", err)
+			}
+			if !stNull.Values[1].isNull() {
+				t.Fatalf("NodeBoolean(NULL) = %+v, want SQL NULL", stNull.Values[1])
+			}
+		})
+	})
 }
 
 func TestRegexpReplacePGSyntax(t *testing.T) {
