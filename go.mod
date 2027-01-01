@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/cespare/xxhash/v2 v2.3.0
-	github.com/thesyncim/vibecodec v0.16.4
+	github.com/thesyncim/vibecodec v0.16.5
 	github.com/thesyncim/vibedb-corpus v0.3.5
 	github.com/thesyncim/vibeexpr v0.11.1
 	github.com/thesyncim/vibegraph v0.4.2
