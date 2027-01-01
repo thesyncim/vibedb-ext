@@ -15,10 +15,20 @@ func (e *SimilarToError) SQLHint() string  { return e.hint }
 var (
 	// ErrSimilarToEscape is an ESCAPE string longer than one character.
 	ErrSimilarToEscape error = &SimilarToError{code: "22025", msg: "invalid escape string", hint: "Escape string must be empty or one character."}
+	// ErrSimilarToTrailingEscape is a pattern ending with an escape character.
+	ErrSimilarToTrailingEscape error = &SimilarToError{code: "22025", msg: "SIMILAR TO pattern must not end with escape character"}
 	// ErrSimilarToSeparators is a pattern with more than two
 	// escape-double-quote separators.
 	ErrSimilarToSeparators error = &SimilarToError{code: "2200C", msg: "SQL regular expression may not contain more than two escape-double-quote separators"}
 )
+
+func isRE2Meta(r rune) bool {
+	switch r {
+	case '.', '^', '$', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '\\':
+		return true
+	}
+	return false
+}
 
 // SimilarToRegex translates a SQL SIMILAR TO pattern into the anchored regular
 // expression PostgreSQL's similar_to_escape produces, so `x SIMILAR TO p
@@ -69,7 +79,9 @@ func AppendSimilarToRegex(dst []byte, pattern, escape string, hasEscape bool) ([
 				quotes++
 				continue
 			}
-			out = append(out, '\\')
+			if isRE2Meta(r) || (charclass > 0 && r == '-') {
+				out = append(out, '\\')
+			}
 			out = utf8.AppendRune(out, r)
 			if charclass == 1 {
 				charclass = 2
@@ -104,6 +116,9 @@ func AppendSimilarToRegex(dst []byte, pattern, escape string, hasEscape bool) ([
 		default:
 			out = utf8.AppendRune(out, r)
 		}
+	}
+	if afterEscape {
+		return dst, ErrSimilarToTrailingEscape
 	}
 	return append(out, ')', '$'), nil
 }

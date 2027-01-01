@@ -20,10 +20,6 @@ func (cr *CompiledPGRegexp) count(src string, cancel *qcell.CancelFlag) (int64, 
 	return sqlregex.CountMatches(cr.re, cr.hasLeftAnchor, cr.beginTextOnly, src, checkCancel)
 }
 
-func regexpExpandLen(re *regexp.Regexp, template string, match []int) int64 {
-	return sqlregex.ExpandLen(re, template, match)
-}
-
 func findRegexpOne(re *regexp.Regexp, s string, hasExpand bool) []int {
 	if hasExpand {
 		return re.FindStringSubmatchIndex(s)
@@ -31,16 +27,63 @@ func findRegexpOne(re *regexp.Regexp, s string, hasExpand bool) []int {
 	return re.FindStringIndex(s)
 }
 
-func regexpReplLen(re *regexp.Regexp, repl string, loc []int, hasExpand bool) int64 {
+func pgRegexpReplLen(repl string, loc []int) int64 {
+	var total int64
+	for i := 0; i < len(repl); i++ {
+		if repl[i] == '\\' && i+1 < len(repl) {
+			i++
+			c := repl[i]
+			switch {
+			case c == '&':
+				total = saturatedBytes(total, int64(loc[1]-loc[0]))
+			case c >= '1' && c <= '9':
+				g := int(c - '0')
+				if 2*g+1 < len(loc) && loc[2*g] >= 0 && loc[2*g+1] >= 0 {
+					total = saturatedBytes(total, int64(loc[2*g+1]-loc[2*g]))
+				}
+			default:
+				total = saturatedBytes(total, 1)
+			}
+			continue
+		}
+		total = saturatedBytes(total, 1)
+	}
+	return total
+}
+
+func appendPGRegexpRepl(dst []byte, repl, src string, loc []int) []byte {
+	for i := 0; i < len(repl); i++ {
+		if repl[i] == '\\' && i+1 < len(repl) {
+			i++
+			c := repl[i]
+			switch {
+			case c == '&':
+				dst = append(dst, src[loc[0]:loc[1]]...)
+			case c >= '1' && c <= '9':
+				g := int(c - '0')
+				if 2*g+1 < len(loc) && loc[2*g] >= 0 && loc[2*g+1] >= 0 {
+					dst = append(dst, src[loc[2*g]:loc[2*g+1]]...)
+				}
+			default:
+				dst = append(dst, c)
+			}
+			continue
+		}
+		dst = append(dst, repl[i])
+	}
+	return dst
+}
+
+func regexpReplLen(_ *regexp.Regexp, repl string, loc []int, hasExpand bool) int64 {
 	if hasExpand {
-		return regexpExpandLen(re, repl, loc)
+		return pgRegexpReplLen(repl, loc)
 	}
 	return int64(len(repl))
 }
 
-func appendRegexpRepl(dst []byte, re *regexp.Regexp, repl, src string, loc []int, hasExpand bool) []byte {
+func appendRegexpRepl(dst []byte, _ *regexp.Regexp, repl, src string, loc []int, hasExpand bool) []byte {
 	if hasExpand {
-		return re.ExpandString(dst, repl, src, loc)
+		return appendPGRegexpRepl(dst, repl, src, loc)
 	}
 	return append(dst, repl...)
 }
@@ -56,7 +99,7 @@ func appendRegexpReplace(
 ) (string, error) {
 	const resource = "scalar regexp_replace workspace"
 	re := cr.re
-	hasExpand := strings.IndexByte(repl, '$') >= 0
+	hasExpand := strings.IndexByte(repl, '\\') >= 0
 	if !global || cr.beginTextOnly {
 		loc := findRegexpOne(re, src, hasExpand)
 		if loc == nil {

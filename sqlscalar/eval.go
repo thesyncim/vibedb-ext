@@ -45,12 +45,16 @@ func (r *State) evalNodes(
 		switch node.Kind {
 		case NodeDependency:
 			cell := deps.Cell(int(node.Dependency), row)
+			exactNull := node.JSONStep && cell.Kind == qcell.KindNull && cell.Flag&CellMissing == 0
 			value = ScalarValue{
 				Cell:   cell,
 				Direct: true,
-				Exact:  node.JSONStep && cell.Kind == qcell.KindNull && cell.Flag&CellMissing == 0,
+				Exact:  exactNull,
 			}
 			value.Value = scalarFromResultCell(cell, arena)
+			if exactNull && len(value.Value.Raw) == 0 {
+				value.Value.Raw = jsonNullLiteral
+			}
 		case NodeScore:
 			if r.Host == nil {
 				err = fmt.Errorf("%w: SCORE() requires Host", ErrScalarType)
@@ -147,7 +151,7 @@ func (r *State) evalNodes(
 
 func (r *State) evalUnaryNode(node *Node, arena *[]byte, budget *qcell.AggregateBudget) (ScalarValue, error) {
 	left := r.Values[node.Left]
-	if left.Value.Kind == KindNull {
+	if left.isNull() {
 		return ScalarValue{Value: Scalar{Kind: KindNull}}, nil
 	}
 	if left.Value.Kind == KindString && r.Nodes[node.Left].IsInterval {
@@ -197,7 +201,7 @@ func (r *State) evalBinaryNode(
 	intermediate *qcell.IntermediateBudget, intermediateCharge *int64,
 ) (ScalarValue, error) {
 	left, right := r.Values[node.Left], r.Values[node.Right]
-	if left.Value.Kind == KindNull || right.Value.Kind == KindNull {
+	if left.isNull() || right.isNull() {
 		return ScalarValue{Value: Scalar{Kind: KindNull}}, nil
 	}
 	switch node.Op {
@@ -226,7 +230,8 @@ func (r *State) evalBinaryNode(
 			}
 		}
 		if left.Value.Kind == KindContainer || right.Value.Kind == KindContainer ||
-			r.Nodes[node.Left].IsJSON || r.Nodes[node.Right].IsJSON {
+			r.Nodes[node.Left].IsJSON || r.Nodes[node.Right].IsJSON ||
+			(left.Exact && left.Value.Kind == KindNull) || (right.Exact && right.Value.Kind == KindNull) {
 			return evalJSONBConcat(left, right, arena, intermediate, intermediateCharge)
 		}
 		if left.Value.Kind != KindString || right.Value.Kind != KindString {
@@ -509,7 +514,7 @@ func scalarOperationName(op sqlast.ScalarOp) string {
 func scalarFromResultCell(cell Cell, scratch *[]byte) Scalar {
 	switch cell.Kind {
 	case qcell.KindNull:
-		return Scalar{Kind: KindNull}
+		return Scalar{Kind: KindNull, Raw: cell.Raw}
 	case qcell.KindBool:
 		return Scalar{Kind: KindBool, BVal: cell.Bool, Raw: cell.Raw}
 	case qcell.KindNumber:
@@ -606,40 +611,46 @@ func (r *State) evalPredicate(index int32) Tri {
 	case sqlast.ExprScalarIsNull:
 		out = boolTri(r.Values[node.Left].isNull())
 	case sqlast.ExprScalarTruth:
-		value := r.Values[node.Left].Value
-		if value.Kind == KindNull {
+		lv := r.Values[node.Left]
+		if lv.isNull() {
 			out = TriUnknown
 		} else {
-			out = boolTri(value.Kind == KindBool && value.BVal)
+			out = boolTri(lv.Value.Kind == KindBool && lv.Value.BVal)
 		}
 	case sqlast.ExprArrayQuant:
 		out = r.evalArrayQuantNode(node, r.Values[node.Left].Value)
 	case sqlast.ExprLike:
-		left := r.Values[node.Left].Value
-		right := r.Values[node.Right].Value
-		if left.Kind == KindNull || right.Kind == KindNull {
+		lv, rv := r.Values[node.Left], r.Values[node.Right]
+		if lv.isNull() || rv.isNull() {
 			out = TriUnknown
-		} else if right.Kind != KindString || validateLikePattern(right.SVal) != nil {
+		} else if rv.Value.Kind != KindString || validateLikePattern(rv.Value.SVal) != nil {
 			out = TriFalse
 		} else {
-			out = boolTri(left.Kind == KindString && likeMatch(right.SVal, left.SVal, node.Insensitive))
+			out = boolTri(lv.Value.Kind == KindString && likeMatch(rv.Value.SVal, lv.Value.SVal, node.Insensitive))
 		}
 	default:
-		left, right := r.Values[node.Left].Value, r.Values[node.Right].Value
-		if left.Kind == KindNull || right.Kind == KindNull {
+		lv, rv := r.Values[node.Left], r.Values[node.Right]
+		if lv.isNull() || rv.isNull() {
 			out = TriUnknown
 		} else if node.Sem != SemanticDefault {
+			left, right := lv.Value, rv.Value
+			if lv.Exact && left.Kind == KindNull && len(left.Raw) == 0 {
+				left.Raw = jsonNullLiteral
+			}
+			if rv.Exact && right.Kind == KindNull && len(right.Raw) == 0 {
+				right.Raw = jsonNullLiteral
+			}
 			out = boolTri(acceptSign(compareSemantic(node.Sem, left, right), Op(node.Op)))
-		} else if left.Kind == KindNumber && right.Kind == KindNumber && left.IsInt && right.IsInt {
+		} else if lv.Value.Kind == KindNumber && rv.Value.Kind == KindNumber && lv.Value.IsInt && rv.Value.IsInt {
 			var sign int
-			if left.IVal < right.IVal {
+			if lv.Value.IVal < rv.Value.IVal {
 				sign = -1
-			} else if left.IVal > right.IVal {
+			} else if lv.Value.IVal > rv.Value.IVal {
 				sign = 1
 			}
 			out = boolTri(acceptSign(sign, Op(node.Op)))
 		} else {
-			out = boolTri(acceptSign(compareScalarSQL(left, right), Op(node.Op)))
+			out = boolTri(acceptSign(compareScalarSQL(lv.Value, rv.Value), Op(node.Op)))
 		}
 	}
 	if node.Negated {

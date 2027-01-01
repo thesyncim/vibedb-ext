@@ -193,7 +193,7 @@ func (r *State) evalJSONFunc(
 		}
 		raw := trimASCIIBytes(rawBytes)
 		if !vibejson.Valid(raw) {
-			return nullScalarValue(), nil
+			return ScalarValue{}, fmt.Errorf("%w: invalid input syntax for type json", ErrScalarInvalidText)
 		}
 		cur := vibejson.RawValue{Src: raw}
 		for _, pathIdx := range argIdx[1:] {
@@ -217,8 +217,21 @@ func (r *State) evalJSONFunc(
 				cur = next
 			case document.Array:
 				idx, ok := parseASCIIInt(key)
-				if !ok || idx < 0 {
+				if !ok {
 					return nullScalarValue(), nil
+				}
+				if idx < 0 {
+					arrLen := 0
+					if err := vibejson.EachArray(cur.Bytes(), func(_ int, _ vibejson.RawValue) error {
+						arrLen++
+						return nil
+					}); err != nil {
+						return nullScalarValue(), nil
+					}
+					idx = arrLen + idx
+					if idx < 0 {
+						return nullScalarValue(), nil
+					}
 				}
 				var next vibejson.RawValue
 				found := false
@@ -335,7 +348,10 @@ func (r *State) evalJSONFunc(
 			return ScalarValue{}, err
 		}
 		createMissing := true
-		if argc == 4 && r.Values[argIdx[3]].Value.Kind == KindBool {
+		if argc == 4 {
+			if r.Values[argIdx[3]].Value.Kind != KindBool {
+				return ScalarValue{}, fmt.Errorf("%w: %s create_if_missing argument must be boolean", ErrScalarType, name)
+			}
 			createMissing = r.Values[argIdx[3]].Value.BVal
 		}
 		start := len(*arena)
@@ -666,16 +682,18 @@ func scalarJSONSetValue(
 		if err != nil {
 			return nil, err
 		}
-		if vibejson.Valid(raw) {
-			return raw, nil
+		trimmed := trimASCIIBytes(raw)
+		if len(trimmed) == 0 || !vibejson.Valid(trimmed) {
+			return nil, fmt.Errorf("%w: invalid input syntax for type json", ErrScalarInvalidText)
 		}
-		return appendJSONStringFallback(arena, byteview.String(raw), intermediate, charge, resource)
+		return trimmed, nil
 	}
 	if v.Value.Kind == KindString {
-		if vibejson.Valid(byteview.Bytes(v.Value.SVal)) {
-			return byteview.Bytes(v.Value.SVal), nil
+		trimmed := trimASCIIBytes(byteview.Bytes(v.Value.SVal))
+		if len(trimmed) == 0 || !vibejson.Valid(trimmed) {
+			return nil, fmt.Errorf("%w: invalid input syntax for type json", ErrScalarInvalidText)
 		}
-		return appendJSONStringFallback(arena, v.Value.SVal, intermediate, charge, resource)
+		return trimmed, nil
 	}
 	return scalarJSONBytesBounded(v, arena, intermediate, charge, resource)
 }

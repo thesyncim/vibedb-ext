@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 
 	sqlast "github.com/thesyncim/vibedb-ext/sql"
 	"github.com/thesyncim/vibeexpr/pginput"
@@ -145,6 +146,39 @@ func (r *State) evalMathFunc(
 func (r *State) evalMathRounding(name string, argIdx []int32, argc int, arena *[]byte) (ScalarValue, error) {
 	hasScale := name == "round" || name == "trunc"
 	if hasScale && argc == 2 {
+		if !r.isFloatScalarArg(argIdx[0]) {
+			arg0, arg1 := r.Values[argIdx[0]], r.Values[argIdx[1]]
+			if arg0.Value.Kind != KindNumber || arg1.Value.Kind != KindNumber {
+				return ScalarValue{}, fmt.Errorf("%w: %s requires numeric arguments", ErrScalarType, name)
+			}
+			sc, ok := scalarInt64(arg1.Value)
+			if !ok {
+				f, okF := scalarFloat64(arg1.Value)
+				if !okF {
+					return ScalarValue{}, fmt.Errorf("%w: %s requires numeric arguments", ErrScalarType, name)
+				}
+				if math.IsNaN(f) {
+					return ScalarValue{}, ErrScalarNumericRange
+				}
+				if f >= float64(math.MaxInt64) {
+					return arg0, nil
+				}
+				if f <= float64(math.MinInt64) {
+					return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: 0}}, nil
+				}
+				sc = int64(math.Trunc(f))
+			}
+			var numBuf [24]byte
+			raw := scalarIntNum(arg0.Value, &numBuf)
+			val, unchanged, err := r.Decimal.roundOrTruncNumeric(raw, sc, name == "round", arena)
+			if err != nil {
+				return ScalarValue{}, err
+			}
+			if unchanged {
+				return arg0, nil
+			}
+			return ScalarValue{Value: val}, nil
+		}
 		n, scale, err := r.requireNumberPair(name, argIdx)
 		if err != nil {
 			return ScalarValue{}, err
@@ -173,7 +207,11 @@ func (r *State) evalMathRounding(name string, argIdx []int32, argc int, arena *[
 	case "floor":
 		n = math.Floor(n)
 	case "round":
-		n = math.Round(n)
+		if isFloat {
+			n = math.RoundToEven(n)
+		} else {
+			n = math.Round(n)
+		}
 	case "trunc":
 		n = math.Trunc(n)
 	default:
@@ -492,6 +530,104 @@ func (r *State) evalMathDegTrig(name string, argIdx []int32, arena *[]byte) (Sca
 		return pgFloatResult(arena, -1), nil
 	}
 	return pgFloatResult(arena, math.Tan(rem*math.Pi/180)), nil
+}
+
+func (d *Decimal) roundOrTruncNumeric(raw []byte, scale int64, doRound bool, arena *[]byte) (Scalar, bool, error) {
+	a := d.inner.A()
+	exp10, err := d.inner.ParseNumber(a, raw)
+	if err != nil {
+		return Scalar{}, false, ErrScalarNumericRange
+	}
+	if a.Sign() == 0 {
+		return Scalar{Kind: KindNumber, IsInt: true, IVal: 0}, false, nil
+	}
+	if scale == math.MinInt64 {
+		return Scalar{Kind: KindNumber, IsInt: true, IVal: 0}, false, nil
+	}
+	outScale := -scale
+	drop, ok := checkedSubInt64(outScale, exp10)
+	if !ok {
+		if outScale > 0 && exp10 < 0 {
+			return Scalar{Kind: KindNumber, IsInt: true, IVal: 0}, false, nil
+		}
+		return Scalar{}, true, nil
+	}
+	if drop <= 0 {
+		return Scalar{}, true, nil
+	}
+	d.inner.SetDigits(d.inner.AppendBigDecimal(d.inner.Digits()[:0], a))
+	digits := d.inner.Digits()
+	if len(digits) > 0 && digits[0] == '-' {
+		digits = digits[1:]
+	}
+	if drop > int64(len(digits)) {
+		return Scalar{Kind: KindNumber, IsInt: true, IVal: 0}, false, nil
+	}
+	den := d.inner.B()
+	den.SetInt64(1)
+	if err := d.inner.MulPow10(den, drop); err != nil {
+		return Scalar{}, false, ErrScalarNumericRange
+	}
+	neg := a.Sign() < 0
+	absA := d.inner.Pow()
+	absA.Abs(a)
+	result := d.inner.Result()
+	rem := d.inner.Rem()
+	result.QuoRem(absA, den, rem)
+	if doRound {
+		aux := d.inner.Aux()
+		aux.Lsh(rem, 1)
+		if aux.Cmp(den) >= 0 {
+			result.Add(result, bigOne)
+		}
+	}
+	if result.Sign() == 0 {
+		return Scalar{Kind: KindNumber, IsInt: true, IVal: 0}, false, nil
+	}
+	if neg {
+		result.Neg(result)
+	}
+	d.inner.SetDigits(d.inner.AppendBigDecimal(d.inner.Digits()[:0], result))
+	rd := d.inner.Digits()
+	start := len(*arena)
+	if len(rd) > 0 && rd[0] == '-' {
+		*arena = append(*arena, '-')
+		rd = rd[1:]
+	}
+	const maxPositionalPad = 1024
+	if outScale > maxPositionalPad || (outScale < 0 && -outScale-int64(len(rd)) > maxPositionalPad) {
+		*arena = append(*arena, rd...)
+		*arena = append(*arena, 'e')
+		*arena = strconv.AppendInt(*arena, outScale, 10)
+	} else if outScale >= 0 {
+		*arena = append(*arena, rd...)
+		for range outScale {
+			*arena = append(*arena, '0')
+		}
+	} else {
+		fracDigits := -outScale
+		if fracDigits >= int64(len(rd)) {
+			*arena = append(*arena, '0', '.')
+			for range fracDigits - int64(len(rd)) {
+				*arena = append(*arena, '0')
+			}
+			*arena = append(*arena, rd...)
+		} else {
+			split := int64(len(rd)) - fracDigits
+			*arena = append(*arena, rd[:split]...)
+			*arena = append(*arena, '.')
+			*arena = append(*arena, rd[split:]...)
+		}
+		end := len(*arena)
+		for end > start && (*arena)[end-1] == '0' {
+			end--
+		}
+		if end > start && (*arena)[end-1] == '.' {
+			end--
+		}
+		*arena = (*arena)[:end]
+	}
+	return classifyComputedNumber((*arena)[start:len(*arena):len(*arena)]), false, nil
 }
 
 func roundOrTruncScale(n, scale float64, doRound bool) (float64, error) {

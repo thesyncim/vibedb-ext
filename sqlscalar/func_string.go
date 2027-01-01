@@ -4,6 +4,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"strings"
 	"unicode/utf8"
 
@@ -148,6 +149,14 @@ func scalarStrVal(s string) ScalarValue {
 	return ScalarValue{Value: Scalar{Kind: KindString, SVal: s}}
 }
 
+type scalarCharError struct {
+	code string
+	msg  string
+}
+
+func (e *scalarCharError) Error() string    { return e.msg }
+func (e *scalarCharError) SQLState() string { return e.code }
+
 func (r *State) evalStringFunc(
 	node *Node,
 	name string,
@@ -267,16 +276,22 @@ func (r *State) evalStringFunc(
 	case "lpad", "rpad":
 		return r.evalPadStringFunc(name, argIdx, argc, arena, intermediate, intermediateCharge)
 	case "chr":
-		nF, err := r.requireOneNumber(name, argIdx)
+		nF, err := r.requireFloatArg(name, argIdx)
 		if err != nil {
 			return ScalarValue{}, err
 		}
-		ch := utf8.RuneError
-		if nF >= 0 && nF <= utf8.MaxRune {
-			ch = rune(int(nF))
+		if math.IsNaN(nF) || math.IsInf(nF, 0) || nF < 0 || nF > utf8.MaxRune {
+			return ScalarValue{}, &scalarMathDomainError{code: "22003", msg: "requested character too large for encoding"}
+		}
+		n := int64(nF)
+		if n == 0 {
+			return ScalarValue{}, &scalarCharError{code: "22021", msg: "null character not permitted"}
+		}
+		if n >= 0xD800 && n <= 0xDFFF {
+			return ScalarValue{}, &scalarCharError{code: "22021", msg: "requested character not valid for encoding"}
 		}
 		start := len(*arena)
-		*arena = utf8.AppendRune(*arena, ch)
+		*arena = utf8.AppendRune(*arena, rune(n))
 		return arenaStringValue(arena, start), nil
 	case "starts_with":
 		s, pref, err := r.requireStringPair(name, argIdx)

@@ -44,7 +44,7 @@ func (r *State) evalCast(
 	intermediate *qcell.IntermediateBudget,
 	intermediateCharge *int64,
 ) (ScalarValue, error) {
-	if left.Value.Kind == KindNull {
+	if left.isNull() {
 		return ScalarValue{Value: Scalar{Kind: KindNull}}, nil
 	}
 	switch node.Cast {
@@ -545,10 +545,25 @@ func castScalarArray(
 				continue
 			}
 			elemStart := i
+			hasEscape := false
+			lastEnd := i
 			for i < len(inner) && inner[i] != ',' {
+				c := inner[i]
+				if c == '\\' {
+					if i+1 >= len(inner) {
+						return badArray()
+					}
+					hasEscape = true
+					i += 2
+					lastEnd = i
+					continue
+				}
 				i++
+				if !isASCIISpace(c) {
+					lastEnd = i
+				}
 			}
-			elem := trimSQLSpace(inner[elemStart:i])
+			elem := inner[elemStart:lastEnd]
 			if len(elem) == 0 {
 				return badArray()
 			}
@@ -558,14 +573,19 @@ func castScalarArray(
 					return badArray()
 				}
 			}
-			if len(elem) == 4 &&
+			if !hasEscape && len(elem) == 4 &&
 				(elem[0]|0x20) == 'n' && (elem[1]|0x20) == 'u' &&
 				(elem[2]|0x20) == 'l' && (elem[3]|0x20) == 'l' {
 				*arena = append(*arena, "null"...)
 			} else {
 				*arena = append(*arena, '"')
 				for k := 0; k < len(elem); k++ {
-					*arena = appendJSONEscapedByte(*arena, elem[k])
+					c := elem[k]
+					if c == '\\' && k+1 < len(elem) {
+						k++
+						c = elem[k]
+					}
+					*arena = appendJSONEscapedByte(*arena, c)
 				}
 				*arena = append(*arena, '"')
 			}
