@@ -169,7 +169,8 @@ func (r *State) evalDateTimeFunc(
 		case equalFoldASCII(field, "minute"):
 			val = int64(tm.Minute())
 		case equalFoldASCII(field, "second"):
-			val = int64(tm.Second())
+			secMicros := int64(tm.Second())*1_000_000 + int64(tm.Nanosecond()/1000)
+			return scaledMicrosValue(arena, secMicros, 1_000_000, 6), nil
 		case equalFoldASCII(field, "dow"):
 			val = int64(tm.Weekday())
 		case equalFoldASCII(field, "doy"):
