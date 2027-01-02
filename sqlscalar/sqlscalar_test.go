@@ -379,13 +379,15 @@ func TestZeroAllocWarm(t *testing.T) {
 }
 
 type testScalarHost struct {
-	tsMatchCalls int
-	tsMatchOK    bool
-	scoreRow     int
-	subRow       int
-	condRow      int
-	reenter      func(ctx *EvalCtx) error
-	afterReenter int
+	tsMatchCalls  int
+	tsMatchOK     bool
+	overlapsCalls int
+	overlapsOK    bool
+	scoreRow      int
+	subRow        int
+	condRow       int
+	reenter       func(ctx *EvalCtx) error
+	afterReenter  int
 }
 
 func (h *testScalarHost) IsExtOrCustomFunc(string) bool { return false }
@@ -425,12 +427,19 @@ func (h *testScalarHost) CompareSQLPathScalarsSemantic(SemanticOrder, int, Scala
 	return TriUnknown, ErrScalarType
 }
 func (h *testScalarHost) EvalBinaryExt(_ *State, node *Node, left, right ScalarValue, _ *[]byte) (ScalarValue, bool, error) {
-	if node.Op == sqlast.ScalarTSMatch {
+	switch node.Op {
+	case sqlast.ScalarTSMatch:
 		h.tsMatchCalls++
 		if !h.tsMatchOK {
 			return ScalarValue{}, false, nil
 		}
 		return ScalarValue{Value: Scalar{Kind: KindBool, BVal: left.Value.SVal == right.Value.SVal}}, true, nil
+	case sqlast.ScalarOverlaps:
+		h.overlapsCalls++
+		if !h.overlapsOK {
+			return ScalarValue{}, false, nil
+		}
+		return ScalarValue{Value: Scalar{Kind: KindString, SVal: left.Value.SVal + " & " + right.Value.SVal}}, true, nil
 	}
 	return ScalarValue{}, false, nil
 }
@@ -465,6 +474,36 @@ func TestTSMatchForwardsToHost(t *testing.T) {
 	st.Host = nil
 	if err := st.EvalNodes(deps, 0, 0, 3, &st.EvalArena, nil, nil, nil, nil); !errors.Is(err, ErrScalarType) {
 		t.Fatalf("expected ErrScalarType with nil Host, got %v", err)
+	}
+}
+
+func TestOverlapsForwardsToHost(t *testing.T) {
+	var host testScalarHost
+	host.overlapsOK = true
+	st := State{
+		Nodes: []Node{
+			{Kind: NodeLiteral, Bound: Scalar{Kind: KindString, SVal: "'quick'"}},
+			{Kind: NodeLiteral, Bound: Scalar{Kind: KindString, SVal: "'fox'"}},
+			{Kind: NodeBinary, Op: sqlast.ScalarOverlaps, Left: 0, Right: 1},
+		},
+		Host:      &host,
+		EvalArena: make([]byte, 0, 64),
+	}
+	var deps DependencySource = sliceDeps{}
+	if err := st.EvalNodes(deps, 0, 0, 3, &st.EvalArena, nil, nil, nil, nil); err != nil {
+		t.Fatalf("Overlaps with Host failed: %v", err)
+	}
+	if host.overlapsCalls != 1 || st.Values[2].Value.Kind != KindString || st.Values[2].Value.SVal != "'quick' & 'fox'" {
+		t.Fatalf("Overlaps got calls=%d val=%+v", host.overlapsCalls, st.Values[2].Value)
+	}
+
+	// Host returning ok=false falls back to array/daterange overlap evaluation.
+	host.overlapsOK = false
+	if err := st.EvalNodes(deps, 0, 0, 3, &st.EvalArena, nil, nil, nil, nil); err == nil {
+		t.Fatalf("expected overlap type error when EvalBinaryExt returns false")
+	}
+	if host.overlapsCalls != 2 {
+		t.Fatalf("expected Host.EvalBinaryExt to be called twice, got %d", host.overlapsCalls)
 	}
 }
 

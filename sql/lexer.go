@@ -3,6 +3,7 @@ package sql
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // The hand-written lexer. It is hand-written rather than generated or
@@ -360,6 +361,64 @@ func (lx *lexer) lexEscapeString() token {
 				buf = append(buf, '\f')
 			case '\\', '\'':
 				buf = append(buf, esc)
+			case 'x':
+				if lx.pos < len(lx.src) {
+					if d0, ok := hexDigitVal(lx.src[lx.pos]); ok {
+						lx.pos++
+						val := d0
+						if lx.pos < len(lx.src) {
+							if d1, ok := hexDigitVal(lx.src[lx.pos]); ok {
+								lx.pos++
+								val = (val << 4) | d1
+							}
+						}
+						buf = append(buf, byte(val))
+						continue
+					}
+				}
+				buf = append(buf, esc)
+			case 'u':
+				escPos := lx.pos - 2
+				cp, ok := lx.scanHexEscape(4)
+				if !ok {
+					return errorToken(escPos, "invalid Unicode escape")
+				}
+				if cp == 0 {
+					return errorToken(escPos, "invalid Unicode escape value")
+				}
+				if cp >= 0xDC00 && cp <= 0xDFFF {
+					return errorToken(escPos, "invalid Unicode surrogate pair")
+				}
+				r := rune(cp)
+				if cp >= 0xD800 && cp <= 0xDBFF {
+					loPos := lx.pos
+					if lx.pos+2 > len(lx.src) || lx.src[lx.pos] != '\\' || lx.src[lx.pos+1] != 'u' {
+						return errorToken(loPos, "invalid Unicode surrogate pair")
+					}
+					lx.pos += 2
+					lo, ok := lx.scanHexEscape(4)
+					if !ok {
+						return errorToken(loPos, "invalid Unicode escape")
+					}
+					if lo < 0xDC00 || lo > 0xDFFF {
+						return errorToken(loPos, "invalid Unicode surrogate pair")
+					}
+					r = 0x10000 + ((rune(cp) - 0xD800) << 10) + (rune(lo) - 0xDC00)
+				}
+				buf = utf8.AppendRune(buf, r)
+			case 'U':
+				escPos := lx.pos - 2
+				cp, ok := lx.scanHexEscape(8)
+				if !ok {
+					return errorToken(escPos, "invalid Unicode escape")
+				}
+				if cp == 0 || cp > utf8.MaxRune {
+					return errorToken(escPos, "invalid Unicode escape value")
+				}
+				if cp >= 0xD800 && cp <= 0xDFFF {
+					return errorToken(escPos, "invalid Unicode surrogate pair")
+				}
+				buf = utf8.AppendRune(buf, rune(cp))
 			case '0', '1', '2', '3', '4', '5', '6', '7':
 				val := int(esc - '0')
 				for range 2 {
@@ -629,6 +688,35 @@ func (lx *lexer) lexRadixNumber(start, body int, name, prefix string, valid func
 		return errorToken(lx.pos, "unexpected character after a numeric literal")
 	}
 	return token{kind: tokNumber, text: lx.src[start:lx.pos], pos: start}
+}
+
+func (lx *lexer) scanHexEscape(digits int) (uint32, bool) {
+	if lx.pos+digits > len(lx.src) {
+		return 0, false
+	}
+	var val uint32
+	for range digits {
+		d, ok := hexDigitVal(lx.src[lx.pos])
+		if !ok {
+			return 0, false
+		}
+		val = (val << 4) | d
+		lx.pos++
+	}
+	return val, true
+}
+
+func hexDigitVal(c byte) (uint32, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return uint32(c - '0'), true
+	case c >= 'a' && c <= 'f':
+		return uint32(c-'a') + 10, true
+	case c >= 'A' && c <= 'F':
+		return uint32(c-'A') + 10, true
+	default:
+		return 0, false
+	}
 }
 
 func isHexDigit(c byte) bool {
