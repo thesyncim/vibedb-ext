@@ -338,6 +338,23 @@ func TestPG18V0150EmptyCreateTableAndDatabaseDDL(t *testing.T) {
 		t.Fatalf("schemaless CREATE TABLE t unexpectedly set EmptyColumnList")
 	}
 
+	// Optional ALL quantifier inside aggregates (2,093 sqllogictest random/ errors).
+	for _, src := range []string{
+		`SELECT MIN(ALL - + 32) FROM t`,
+		`SELECT COUNT(ALL x) FROM t`,
+		`SELECT SUM(ALL x) FROM t`,
+		`SELECT AVG(ALL x) FROM t`,
+		`SELECT MAX(ALL x) FROM t`,
+	} {
+		sel, err := Parse(src)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", src, err)
+		}
+		if err := checkPrint(t, sel, src, false); err != nil {
+			t.Fatalf("AppendSelect(%q) refused: %v", src, err)
+		}
+	}
+
 	// Valid DROP DATABASE / CREATE DATABASE return typed FeatureNotSupportedError (0A000).
 	for _, src := range []string{
 		`DROP DATABASE mydb`,

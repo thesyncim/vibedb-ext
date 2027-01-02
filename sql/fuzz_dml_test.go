@@ -2,6 +2,7 @@ package sql
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"unicode/utf8"
 )
@@ -48,6 +49,8 @@ func FuzzParseStatement(f *testing.F) {
 		`INSERT INTO t VALUES (`,
 		`UPDATE t SET "$doc" = ?`,
 		`UPDATE t SET "$doc" = ? WHERE a = 1 AND NOT b IS NULL`,
+		`UPDATE A SET"$doc"=?WHERE A=0 AND +A000 IS NULL`,
+		`UPDATE CASE_TBL SET i = 1 FROM CASE2_TBL b WHERE b.j = -CASE_TBL.i`,
 		`UPDATE t SET "$doc" = ? WHERE "$key" = ?`,
 		`UPDATE t SET a.b = 1`,
 		`UPDATE t SET n = n + ? * 2, label = label || '!' WHERE id = ?`,
@@ -373,7 +376,7 @@ func checkInsert(t *testing.T, s *InsertStmt) {
 		t.Fatalf("INSERT reports %d placeholders and holds %d", s.Params, seen)
 	}
 	if s.Returning != nil {
-		checkMutationProjectionTarget(t, s.Returning, s.Table, s.Alias)
+		checkMutationProjectionTarget(t, s.Returning, s.Table, s.Alias, false)
 		checkStatementInvariants(t, s.Returning)
 		for i := range s.Returning.Columns {
 			if s.Returning.Columns[i].Agg != AggNone {
@@ -421,7 +424,7 @@ func checkUpdate(t *testing.T, s *UpdateStmt) {
 		}
 	}
 	if s.Filter != nil {
-		checkMutationProjectionTarget(t, s.Filter, s.Table, s.Alias)
+		checkMutationProjectionTarget(t, s.Filter, s.Table, s.Alias, true)
 		seen += checkFilter(t, s.Filter)
 	}
 	for _, term := range s.OrderBy {
@@ -433,7 +436,7 @@ func checkUpdate(t *testing.T, s *UpdateStmt) {
 		seen++
 	}
 	if s.Returning != nil {
-		checkMutationProjectionTarget(t, s.Returning, s.Table, s.Alias)
+		checkMutationProjectionTarget(t, s.Returning, s.Table, s.Alias, false)
 		checkStatementInvariants(t, s.Returning)
 		for i := range s.Returning.Columns {
 			if s.Returning.Columns[i].Agg != AggNone {
@@ -464,10 +467,10 @@ func checkMutationAliasState(
 }
 
 func checkMutationProjectionTarget(
-	t *testing.T, statement *SelectStmt, table, alias string,
+	t *testing.T, statement *SelectStmt, table, alias string, allowJoined bool,
 ) {
 	t.Helper()
-	if statement == nil || len(statement.From) != 1 {
+	if statement == nil || len(statement.From) == 0 || (!allowJoined && len(statement.From) != 1) {
 		t.Fatalf("mutation projection over %q has sources %+v", table, statement)
 	}
 	wantAlias := table
@@ -475,7 +478,14 @@ func checkMutationProjectionTarget(
 		wantAlias = alias
 	}
 	ref := statement.From[0]
-	if ref.Name != table || ref.Alias != wantAlias || ref.HasAlias != (alias != "") {
+	aliasOK := ref.Alias == wantAlias
+	if !aliasOK && alias == "" {
+		// Unquoted UPDATE/DELETE targets keep raw source case as their default
+		// range alias (matching SELECT ... FROM CASE_TBL and
+		// TestPG18Wave4SyntaxAndEscapes) while folding TableRef.Name.
+		aliasOK = equalFoldASCII(ref.Alias, strings.TrimPrefix(table, "pg_temp."))
+	}
+	if ref.Name != table || !aliasOK || ref.HasAlias != (alias != "") {
 		t.Fatalf("mutation projection target = %+v, want %q AS %q explicit=%t",
 			ref, table, wantAlias, alias != "")
 	}
@@ -518,8 +528,8 @@ func checkDelete(t *testing.T, s *DeleteStmt) {
 // path to a range variable that does not exist.
 func checkFilter(t *testing.T, s *SelectStmt) int {
 	t.Helper()
-	if len(s.From) != 1 {
-		t.Fatalf("a DML filter reads %d tables, want 1", len(s.From))
+	if len(s.From) == 0 {
+		t.Fatal("a DML filter reads 0 tables")
 	}
 	if len(s.Columns) != 1 || s.Columns[0].Agg != AggCount || s.Columns[0].Path != nil {
 		t.Fatal("a DML filter does not project the synthetic COUNT(*)")
