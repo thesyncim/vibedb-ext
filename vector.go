@@ -232,14 +232,6 @@ func evalVectorBinary(op vectorOp) ScalarFuncFunc {
 		}
 		a, b := args[0], args[1]
 
-		// Zero-copy fast path: direct []float32 slices.
-		if a.Kind == KindVector32 && b.Kind == KindVector32 && a.F32 != nil && b.F32 != nil {
-			if len(a.F32) != len(b.F32) {
-				return dst, KindNull, false, errDimMismatch(len(a.F32), len(b.F32))
-			}
-			return AppendFloat64(dst, applyVecOpF32(op, a.F32, b.F32)), KindFloat64, false, nil
-		}
-
 		// Zero-copy fast path: direct []float64 slices.
 		if a.Kind == KindVector64 && b.Kind == KindVector64 && a.F64 != nil && b.F64 != nil {
 			if len(a.F64) != len(b.F64) {
@@ -278,32 +270,10 @@ func evalVectorBinary(op vectorOp) ScalarFuncFunc {
 			return AppendFloat64(dst, res), KindFloat64, false, nil
 		}
 
-		// Text or packed float32 path: use pooled scratch (0 allocs/op once warm,
-		// supports arbitrary dimensions without stack escape).
-		sc := vectorScratchPool.Get()
-		va, err := argToF32(sc.f32a[:0], a)
+		res, err := EvalVectorPairF32(a, b, func(x, y []float32) float64 { return applyVecOpF32(op, x, y) })
 		if err != nil {
-			vectorScratchPool.Put(sc)
 			return dst, KindNull, false, err
 		}
-		if a.Kind != KindVector32 || a.F32 == nil {
-			sc.f32a = va
-		}
-		vb, err := argToF32(sc.f32b[:0], b)
-		if err != nil {
-			vectorScratchPool.Put(sc)
-			return dst, KindNull, false, err
-		}
-		if b.Kind != KindVector32 || b.F32 == nil {
-			sc.f32b = vb
-		}
-		if len(va) != len(vb) {
-			la, lb := len(va), len(vb)
-			vectorScratchPool.Put(sc)
-			return dst, KindNull, false, errDimMismatch(la, lb)
-		}
-		res := applyVecOpF32(op, va, vb)
-		vectorScratchPool.Put(sc)
 		return AppendFloat64(dst, res), KindFloat64, false, nil
 	}
 }

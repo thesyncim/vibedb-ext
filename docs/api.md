@@ -2,6 +2,13 @@
 
 Package `ext` (`import ext "github.com/thesyncim/vibedb-ext"`).
 
+## Native functions
+
+[`ext.Kernel`](../kernel.go) combines `ScalarFunc`, `BatchFunc` and their
+physical signature. `Extension.AddKernel` registers both entry points.
+The [plan package](plans.md) implements the same interface for verified
+projections and graph operations.
+
 ## Built-In Extension Matrix
 
 | Extension | Version | Schema | Relocatable | Scalar Functions | Batch Functions | Table Functions |
@@ -189,7 +196,7 @@ Package `ext` (`import ext "github.com/thesyncim/vibedb-ext"`).
 `import "github.com/thesyncim/vibedb-ext/extops"`.
 
 - `UndefinedFunctionError` (`SQLState() string` returns `"42883"`)
-- Interfaces: `CustomFuncProvider`, `CustomFunc`, `BatchCustomFunc`
+- Interfaces: `CustomFuncProvider`, `CustomFunc`
 - `BuiltinExtensionProvider(name string) string`, `IsPGCoreExtFallback(name string) bool`
 - `IsSparseVecLiteral(b []byte) bool`, `IsDenseVecLiteral(b []byte) bool`
 - `VectorOp`: `VectorOpInnerProduct`, `VectorOpCosineDist`, `VectorOpL2Dist`

@@ -2,6 +2,15 @@
 
 `vibedb-ext` provides PostgreSQL-compatible extension lifecycle management and runtime evaluation functions in pure Go 1.27 with zero CGO and zero `"unsafe"` imports.
 
+## Verified projections
+
+The [plan package](plans.md) shares VibeDB's expression verifier, SQL types,
+graph binding and column representation. Integer affine forms are reduced
+once at load. Only exact modular arithmetic is reassociated. Other numeric
+expressions use the shared code cache or portable evaluator. A live graph
+is resolved from the statement's authorized catalog. A bound immutable
+reader is pinned once per batch.
+
 ## Dependencies
 
 `go.mod` uses stdlib, `github.com/cespare/xxhash/v2 v2.3.0`, `golang.org/x/sys v0.47.0`, and owned `thesyncim/*` modules:
@@ -98,7 +107,7 @@ Package `github.com/thesyncim/vibedb-ext/multimodal` provides the storage-indepe
 
 ## `extops` Subpackage
 
-Package `github.com/thesyncim/vibedb-ext/extops` provides pure SQL extension dispatch metadata (`UndefinedFunctionError`, `CustomFuncProvider`, `CustomFunc`, `BatchCustomFunc`, `BuiltinExtensionProvider`, `IsPGCoreExtFallback`, `IsSparseVecLiteral`, `IsDenseVecLiteral`) and zero-allocation `TrgmOps` / `SparseVecOps` operator evaluators (`!noext`, with `noext` stubs).
+Package `github.com/thesyncim/vibedb-ext/extops` provides pure SQL extension dispatch metadata (`UndefinedFunctionError`, `CustomFuncProvider`, `CustomFunc`, `BuiltinExtensionProvider`, `IsPGCoreExtFallback`, `IsSparseVecLiteral`, `IsDenseVecLiteral`) and zero-allocation `TrgmOps` / `SparseVecOps` operator evaluators (`!noext`, with `noext` stubs).
 
 ## `indexcodec` Subpackage
 

@@ -26,7 +26,7 @@ func (e *UndefinedFunctionError) Error() string {
 func (e *UndefinedFunctionError) SQLState() string { return "42883" }
 
 // CustomFuncProvider resolves dynamically registered SQL scalar functions
-// (such as runtime TinyGo WASM UDFs created via CREATE FUNCTION ... LANGUAGE wasm).
+// (such as native functions created via CREATE FUNCTION ... LANGUAGE plan).
 type CustomFuncProvider interface {
 	LookupCustomFunc(name string) (CustomFunc, bool)
 }
@@ -36,21 +36,7 @@ type CustomFuncProvider interface {
 type CustomFunc interface {
 	ReturnKind() ext.Kind
 	Strict() bool
-	EvalScalarInto(dst []byte, args []ext.Arg) ([]byte, ext.Kind, bool, error)
-}
-
-// BatchCustomFunc is optionally implemented by a CustomFunc backed by a
-// vectorized columnar batch kernel (such as a WASM batch runner).
-type BatchCustomFunc interface {
-	CustomFunc
-	// BatchKind reports the supported vectorized batch kernel:
-	// "i64", "f64", "f32", "i64_binary", "bytes", or "".
-	BatchKind() string
-	EvalI64Batch(in []int64, dst []int64) error
-	EvalF64Batch(in []float64, dst []float64) error
-	EvalF32Batch(in []float32, dst []float32) error
-	EvalI64BinaryBatch(a, b, dst []int64) error
-	EvalBytesBatch(inData []byte, inOffsets []uint32, dstData []byte, dstOffsets []uint32) ([]byte, []uint32, error)
+	ext.ScalarFunc
 }
 
 // BuiltinExtensionProvider returns the canonical built-in ext/ extension name

@@ -27,8 +27,12 @@ jobs:
         run: go test -tags nocolbert -count=1 ./...
       - name: test -tags bufpoison
         run: go test -tags bufpoison -count=1 ./...
+      - name: verified projections on the portable evaluator
+        run: go test -tags nojit -count=1 ./plan ./examples/...
       - name: fuzz smoke
         run: |
+          go test -run=^$ -fuzz=^FuzzParse$ -fuzztime=2s ./plan
+          go test -run=^$ -fuzz=^FuzzAffine$ -fuzztime=2s ./plan
           go test -run=^$ -fuzz=FuzzParseDateRange -fuzztime=2s .
           go test -run=^$ -fuzz=FuzzParseVectorTextF32 -fuzztime=2s .
           go test -run=^$ -fuzz=FuzzAppendToChar -fuzztime=2s .

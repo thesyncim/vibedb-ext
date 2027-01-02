@@ -73,7 +73,7 @@ const (
 	KindCreateExtension
 	// KindDropExtension is DROP EXTENSION, carried in [Statement.DropExtension].
 	KindDropExtension
-	// KindCreateFunction is CREATE [OR REPLACE] FUNCTION ... LANGUAGE wasm.
+	// KindCreateFunction is CREATE [OR REPLACE] FUNCTION ... LANGUAGE plan.
 	KindCreateFunction
 	// KindDropFunction is DROP FUNCTION [IF EXISTS] name.
 	KindDropFunction
