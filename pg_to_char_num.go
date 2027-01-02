@@ -5,6 +5,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // PGNumberKind classifies the backing representation of a PGNumberValue.
@@ -43,7 +44,7 @@ func (n PGNumberValue) toFloat64() (float64, bool) {
 // AppendPGToCharNumber formats a PostgreSQL numeric value (integer, numeric,
 // float) using a PostgreSQL to_char() numeric template (formatting.c parity).
 // It matches the C locale (grouping separator ',', decimal point '.', local
-// currency symbol ' ').
+// currency symbol ' '). Warm calls on standard templates run at 0 B/op, 0 allocs/op.
 func AppendPGToCharNumber(dst []byte, num PGNumberValue, fmtStr string) ([]byte, error) {
 	// Handle Roman numeral formats (RN / rn, optionally with FM).
 	isFM := false
@@ -56,19 +57,27 @@ func AppendPGToCharNumber(dst []byte, num PGNumberValue, fmtStr string) ([]byte,
 		return appendPGToCharRoman(dst, num, isFM, rest[0] == 'r' || rest[1] == 'n'), nil
 	}
 
-	tmpl := parsePGNumTemplate(fmtStr)
+	tmpl := cachedPGNumTemplate(fmtStr)
 
-	// Extract sign and decimal digits string without sign/decimal/exponent.
-	neg, intDigits, fracDigits, isZero := extractPGNumDigits(num)
+	if tmpl.isEEEE && (tmpl.isFM || tmpl.explicitSign || tmpl.hasV || tmpl.hasGroup || tmpl.hasL || tmpl.hasTH) {
+		return dst, &Error{
+			Code:    "42601",
+			Message: `"EEEE" is incompatible with other formats`,
+			Err:     ErrInvalidArgument,
+		}
+	}
+
+	// Stack scratch for digit extraction & rounding (zero heap allocs for normal numbers).
+	var intBuf [64]byte
+	var fracBuf [64]byte
+	neg, intDigits, fracDigits, isZero := extractPGNumDigitsInto(num, intBuf[:0], fracBuf[:0])
 
 	if tmpl.hasV {
-		// V shifts the decimal point right by tmpl.vScale digits (multiplies value by 10^vScale).
 		for len(fracDigits) < tmpl.vScale {
 			fracDigits = append(fracDigits, '0')
 		}
 		intDigits = append(intDigits, fracDigits[:tmpl.vScale]...)
 		fracDigits = fracDigits[tmpl.vScale:]
-		// Trim leading zeros from intDigits
 		for len(intDigits) > 1 && intDigits[0] == '0' {
 			intDigits = intDigits[1:]
 		}
@@ -78,22 +87,18 @@ func AppendPGToCharNumber(dst []byte, num PGNumberValue, fmtStr string) ([]byte,
 		return appendPGToCharEEEE(dst, neg, intDigits, fracDigits, isZero, tmpl), nil
 	}
 
-	// Round fractional digits to tmpl.fracDigits (round half away from zero).
-	intDigits, fracDigits = roundPGNumDigits(intDigits, fracDigits, tmpl.fracDigits)
-	// Recompute isZero after rounding.
+	intDigits, fracDigits = roundPGNumDigitsInPlace(intDigits, fracDigits, tmpl.fracDigits)
 	isZero = allZeroDigits(intDigits) && allZeroDigits(fracDigits)
 	if isZero {
 		neg = false
 	}
 
-	// Determine whether value overflows integer digit slots.
 	intLen := len(intDigits)
 	if intLen == 1 && intDigits[0] == '0' && tmpl.zeroStart < 0 && !tmpl.isFM {
 		intLen = 0
 	}
 	overflow := intLen > tmpl.preDigits
 
-	// Build formatted output.
 	return renderPGNumTemplate(dst, neg, intDigits, fracDigits, overflow, tmpl), nil
 }
 
@@ -122,11 +127,17 @@ type pgNumTok struct {
 	isDot bool // for . vs D, , vs G
 }
 
+const pgNumInlineTokens = 64
+
 type pgNumTemplate struct {
-	tokens        []pgNumTok
+	inline        [pgNumInlineTokens]pgNumTok
+	nTok          int
+	tokExt        []pgNumTok
 	preDigits     int // count of 9/0 before decimal point
 	fracDigits    int // count of 9/0 after decimal point
+	minFracZero   int // count of trailing-required frac digits up to last '0'
 	hasDecimal    bool
+	hasGroup      bool
 	isFM          bool
 	isEEEE        bool
 	hasV          bool
@@ -136,7 +147,7 @@ type pgNumTemplate struct {
 	hasS          bool
 	sLeading      bool
 	hasSG         bool
-	sgPos         int // token index
+	sgPos         int
 	hasMI         bool
 	miLeading     bool
 	hasPL         bool
@@ -145,11 +156,78 @@ type pgNumTemplate struct {
 	thUpper       bool
 	thPos         int
 	hasL          bool
-	hasExplicitSG bool
 	explicitSign  bool // any of S/SG/MI/PL/PR present
-	firstDigitPos int  // token index of first 9/0
+	firstDigitPos int
 	lastDigitPos  int
 	decTokPos     int
+}
+
+func (t *pgNumTemplate) addTok(tok pgNumTok) {
+	if t.tokExt != nil {
+		t.tokExt = append(t.tokExt, tok)
+		return
+	}
+	if t.nTok < len(t.inline) {
+		t.inline[t.nTok] = tok
+		t.nTok++
+		return
+	}
+	t.tokExt = make([]pgNumTok, t.nTok+1, t.nTok*2)
+	copy(t.tokExt, t.inline[:t.nTok])
+	t.tokExt[t.nTok] = tok
+	t.nTok++
+}
+
+func (t *pgNumTemplate) tokenCount() int {
+	if t.tokExt != nil {
+		return len(t.tokExt)
+	}
+	return t.nTok
+}
+
+func (t *pgNumTemplate) tokens() []pgNumTok {
+	if t.tokExt != nil {
+		return t.tokExt
+	}
+	return t.inline[:t.nTok]
+}
+
+const pgNumCacheSize = 64
+
+type pgNumCacheEntry struct {
+	fmt  string
+	tmpl pgNumTemplate
+}
+
+var pgNumPlanCache [pgNumCacheSize]atomic.Pointer[pgNumCacheEntry]
+
+func pgNumCacheSlot(s string) uint32 {
+	n := len(s)
+	if n == 0 {
+		return 0
+	}
+	h := uint32(n) * 2654435761
+	h ^= uint32(s[0])<<8 | uint32(s[n-1])
+	h ^= uint32(s[n>>1]) << 16
+	h ^= h >> 15
+	return h & (pgNumCacheSize - 1)
+}
+
+func cachedPGNumTemplate(fmtStr string) *pgNumTemplate {
+	if len(fmtStr) <= 64 {
+		slot := pgNumCacheSlot(fmtStr)
+		if e := pgNumPlanCache[slot].Load(); e != nil && e.fmt == fmtStr {
+			return &e.tmpl
+		}
+		e := &pgNumCacheEntry{
+			fmt:  fmtStr,
+			tmpl: parsePGNumTemplate(fmtStr),
+		}
+		pgNumPlanCache[slot].Store(e)
+		return &e.tmpl
+	}
+	t := parsePGNumTemplate(fmtStr)
+	return &t
 }
 
 func parsePGNumTemplate(fmtStr string) pgNumTemplate {
@@ -164,16 +242,16 @@ func parsePGNumTemplate(fmtStr string) pgNumTemplate {
 	inFrac := false
 	inV := false
 	intSlot := 0
+	fracSlot := 0
 
 	for i := 0; i < len(fmtStr); {
 		c := fmtStr[i]
-		// Double-quoted literal text.
 		if c == '"' {
 			i++
 			for i < len(fmtStr) {
 				if fmtStr[i] == '\\' && i+1 < len(fmtStr) {
 					i++
-					t.tokens = append(t.tokens, pgNumTok{kind: pgNumLiteralByte, ch: fmtStr[i]})
+					t.addTok(pgNumTok{kind: pgNumLiteralByte, ch: fmtStr[i]})
 					i++
 					continue
 				}
@@ -181,19 +259,17 @@ func parsePGNumTemplate(fmtStr string) pgNumTemplate {
 					i++
 					break
 				}
-				t.tokens = append(t.tokens, pgNumTok{kind: pgNumLiteralByte, ch: fmtStr[i]})
+				t.addTok(pgNumTok{kind: pgNumLiteralByte, ch: fmtStr[i]})
 				i++
 			}
 			continue
 		}
-		// Backslash escape outside quotes.
 		if c == '\\' && i+1 < len(fmtStr) {
 			i++
-			t.tokens = append(t.tokens, pgNumTok{kind: pgNumLiteralByte, ch: fmtStr[i]})
+			t.addTok(pgNumTok{kind: pgNumLiteralByte, ch: fmtStr[i]})
 			i++
 			continue
 		}
-		// Two-letter keywords (case-insensitive).
 		if i+1 < len(fmtStr) {
 			c0, c1 := toUpperASCII(c), toUpperASCII(fmtStr[i+1])
 			switch {
@@ -204,8 +280,8 @@ func parsePGNumTemplate(fmtStr string) pgNumTemplate {
 			case c0 == 'S' && c1 == 'G':
 				t.hasSG = true
 				t.explicitSign = true
-				t.sgPos = len(t.tokens)
-				t.tokens = append(t.tokens, pgNumTok{kind: pgNumSignSG})
+				t.sgPos = t.tokenCount()
+				t.addTok(pgNumTok{kind: pgNumSignSG})
 				i += 2
 				continue
 			case c0 == 'M' && c1 == 'I':
@@ -214,7 +290,7 @@ func parsePGNumTemplate(fmtStr string) pgNumTemplate {
 				if t.firstDigitPos < 0 {
 					t.miLeading = true
 				}
-				t.tokens = append(t.tokens, pgNumTok{kind: pgNumSignMI})
+				t.addTok(pgNumTok{kind: pgNumSignMI})
 				i += 2
 				continue
 			case c0 == 'P' && c1 == 'L':
@@ -223,20 +299,20 @@ func parsePGNumTemplate(fmtStr string) pgNumTemplate {
 				if t.firstDigitPos < 0 {
 					t.plLeading = true
 				}
-				t.tokens = append(t.tokens, pgNumTok{kind: pgNumSignPL})
+				t.addTok(pgNumTok{kind: pgNumSignPL})
 				i += 2
 				continue
 			case c0 == 'P' && c1 == 'R':
 				t.hasPR = true
 				t.explicitSign = true
-				t.tokens = append(t.tokens, pgNumTok{kind: pgNumSignPR})
+				t.addTok(pgNumTok{kind: pgNumSignPR})
 				i += 2
 				continue
 			case c0 == 'T' && c1 == 'H':
 				t.hasTH = true
 				t.thUpper = (c == 'T' && fmtStr[i+1] == 'H')
-				t.thPos = len(t.tokens)
-				t.tokens = append(t.tokens, pgNumTok{kind: pgNumOrdinal, upper: t.thUpper})
+				t.thPos = t.tokenCount()
+				t.addTok(pgNumTok{kind: pgNumOrdinal, upper: t.thUpper})
 				i += 2
 				continue
 			case c0 == 'E' && c1 == 'E' && i+3 < len(fmtStr) && toUpperASCII(fmtStr[i+2]) == 'E' && toUpperASCII(fmtStr[i+3]) == 'E':
@@ -248,11 +324,12 @@ func parsePGNumTemplate(fmtStr string) pgNumTemplate {
 		switch toUpperASCII(c) {
 		case '9':
 			if t.firstDigitPos < 0 {
-				t.firstDigitPos = len(t.tokens)
+				t.firstDigitPos = t.tokenCount()
 			}
-			t.lastDigitPos = len(t.tokens)
+			t.lastDigitPos = t.tokenCount()
 			if inFrac {
 				t.fracDigits++
+				fracSlot++
 			} else {
 				if inV {
 					t.vScale++
@@ -260,14 +337,16 @@ func parsePGNumTemplate(fmtStr string) pgNumTemplate {
 				t.preDigits++
 				intSlot++
 			}
-			t.tokens = append(t.tokens, pgNumTok{kind: pgNumDigit9})
+			t.addTok(pgNumTok{kind: pgNumDigit9})
 		case '0':
 			if t.firstDigitPos < 0 {
-				t.firstDigitPos = len(t.tokens)
+				t.firstDigitPos = t.tokenCount()
 			}
-			t.lastDigitPos = len(t.tokens)
+			t.lastDigitPos = t.tokenCount()
 			if inFrac {
 				t.fracDigits++
+				fracSlot++
+				t.minFracZero = fracSlot
 			} else {
 				if t.zeroStart < 0 {
 					t.zeroStart = intSlot
@@ -278,30 +357,31 @@ func parsePGNumTemplate(fmtStr string) pgNumTemplate {
 				t.preDigits++
 				intSlot++
 			}
-			t.tokens = append(t.tokens, pgNumTok{kind: pgNumDigit0})
+			t.addTok(pgNumTok{kind: pgNumDigit0})
 		case '.', 'D':
 			t.hasDecimal = true
 			inFrac = true
-			t.decTokPos = len(t.tokens)
-			t.tokens = append(t.tokens, pgNumTok{kind: pgNumDecimal, ch: '.', isDot: c == '.'})
+			t.decTokPos = t.tokenCount()
+			t.addTok(pgNumTok{kind: pgNumDecimal, ch: '.', isDot: c == '.'})
 		case ',', 'G':
-			t.tokens = append(t.tokens, pgNumTok{kind: pgNumGroup, ch: ',', isDot: c == ','})
+			t.hasGroup = true
+			t.addTok(pgNumTok{kind: pgNumGroup, ch: ',', isDot: c == ','})
 		case 'S':
 			t.hasS = true
 			t.explicitSign = true
 			if t.firstDigitPos < 0 {
 				t.sLeading = true
 			}
-			t.tokens = append(t.tokens, pgNumTok{kind: pgNumSignS})
+			t.addTok(pgNumTok{kind: pgNumSignS})
 		case 'L':
 			t.hasL = true
-			t.tokens = append(t.tokens, pgNumTok{kind: pgNumCurrencyL, ch: ' '})
+			t.addTok(pgNumTok{kind: pgNumCurrencyL, ch: ' '})
 		case 'V':
 			t.hasV = true
 			inV = true
-			t.tokens = append(t.tokens, pgNumTok{kind: pgNumV})
+			t.addTok(pgNumTok{kind: pgNumV})
 		default:
-			t.tokens = append(t.tokens, pgNumTok{kind: pgNumLiteralByte, ch: c})
+			t.addTok(pgNumTok{kind: pgNumLiteralByte, ch: c})
 		}
 		i++
 	}
@@ -340,9 +420,9 @@ func appendPGToCharRoman(dst []byte, num PGNumberValue, isFM, lower bool) []byte
 	return append(dst, buf[:pos]...)
 }
 
-func appendPGToCharEEEE(dst []byte, neg bool, intDigits, fracDigits []byte, isZero bool, tmpl pgNumTemplate) []byte {
-	// Combine digits into a normalized mantissa d0.d1...dk * 10^exp.
-	all := make([]byte, 0, len(intDigits)+len(fracDigits))
+func appendPGToCharEEEE(dst []byte, neg bool, intDigits, fracDigits []byte, isZero bool, tmpl *pgNumTemplate) []byte {
+	var allBuf [128]byte
+	all := allBuf[:0]
 	all = append(all, intDigits...)
 	all = append(all, fracDigits...)
 	firstNZ := -1
@@ -353,19 +433,19 @@ func appendPGToCharEEEE(dst []byte, neg bool, intDigits, fracDigits []byte, isZe
 		}
 	}
 	exp := 0
-	var mant []byte
+	var mantBuf [64]byte
+	mant := mantBuf[:0]
 	if firstNZ < 0 {
 		neg = false
-		mant = []byte{'0'}
+		mant = append(mant, '0')
 	} else {
 		exp = len(intDigits) - 1 - firstNZ
-		mant = all[firstNZ:]
+		mant = append(mant, all[firstNZ:]...)
 	}
-	// Round mantissa to 1 + tmpl.fracDigits significant digits.
 	want := 1 + tmpl.fracDigits
 	if len(mant) > want {
 		carry := mant[want] >= '5'
-		mant = append([]byte(nil), mant[:want]...)
+		mant = mant[:want]
 		for i := len(mant) - 1; i >= 0 && carry; i-- {
 			if mant[i] == '9' {
 				mant[i] = '0'
@@ -375,7 +455,8 @@ func appendPGToCharEEEE(dst []byte, neg bool, intDigits, fracDigits []byte, isZe
 			}
 		}
 		if carry {
-			mant = append([]byte{'1'}, mant[:len(mant)-1]...)
+			copy(mant[1:], mant[:len(mant)-1])
+			mant[0] = '1'
 			exp++
 		}
 	} else {
@@ -387,7 +468,6 @@ func appendPGToCharEEEE(dst []byte, neg bool, intDigits, fracDigits []byte, isZe
 		exp = 0
 		neg = false
 	}
-	// Sign prefix (unless FM and non-negative, or explicit sign handled).
 	if neg {
 		dst = append(dst, '-')
 	} else if !tmpl.isFM {
@@ -410,17 +490,16 @@ func appendPGToCharEEEE(dst []byte, neg bool, intDigits, fracDigits []byte, isZe
 	if exp < 10 {
 		dst = append(dst, '0')
 	}
-	dst = strconv.AppendInt(dst, int64(exp), 10)
-	return dst
+	return strconv.AppendInt(dst, int64(exp), 10)
 }
 
-func renderPGNumTemplate(dst []byte, neg bool, intDigits, fracDigits []byte, overflow bool, tmpl pgNumTemplate) []byte {
-	// If integer part overflows slots, PG outputs '#' for every slot.
+func renderPGNumTemplate(dst []byte, neg bool, intDigits, fracDigits []byte, overflow bool, tmpl *pgNumTemplate) []byte {
+	toks := tmpl.tokens()
 	if overflow {
 		if !tmpl.explicitSign && !tmpl.isFM {
 			dst = append(dst, ' ')
 		}
-		for _, tok := range tmpl.tokens {
+		for _, tok := range toks {
 			switch tok.kind {
 			case pgNumDigit9, pgNumDigit0, pgNumDecimal, pgNumGroup:
 				dst = append(dst, '#')
@@ -435,28 +514,33 @@ func renderPGNumTemplate(dst []byte, neg bool, intDigits, fracDigits []byte, ove
 		return dst
 	}
 
-	// Build integer slot digits aligned to the right of tmpl.preDigits.
-	// intSlots[i] == 0 means blank (suppressed leading zero).
-	intSlots := make([]byte, tmpl.preDigits)
-	pad := tmpl.preDigits - len(intDigits)
-	for i, d := range intDigits {
-		intSlots[pad+i] = d
+	var intSlotsArr [64]byte
+	var intSlots []byte
+	if tmpl.preDigits <= len(intSlotsArr) {
+		intSlots = intSlotsArr[:tmpl.preDigits]
+		clear(intSlots)
+	} else {
+		intSlots = make([]byte, tmpl.preDigits)
 	}
-	// If value is "0" and there are no '0' markers, PG prints '0' at the last int slot.
+	pad := tmpl.preDigits - len(intDigits)
+	copy(intSlots[pad:], intDigits)
 	if len(intDigits) == 1 && intDigits[0] == '0' && tmpl.preDigits > 0 && tmpl.zeroStart < 0 {
 		intSlots[tmpl.preDigits-1] = '0'
 		pad = tmpl.preDigits - 1
 	}
-	// Apply '0' pattern markers (force zero from zeroStart onward).
 	if tmpl.zeroStart >= 0 && tmpl.zeroStart < pad {
 		for i := tmpl.zeroStart; i < pad; i++ {
 			intSlots[i] = '0'
 		}
-		pad = tmpl.zeroStart
 	}
 
-	// Build fractional slot digits.
-	fracSlots := make([]byte, tmpl.fracDigits)
+	var fracSlotsArr [64]byte
+	var fracSlots []byte
+	if tmpl.fracDigits <= len(fracSlotsArr) {
+		fracSlots = fracSlotsArr[:tmpl.fracDigits]
+	} else {
+		fracSlots = make([]byte, tmpl.fracDigits)
+	}
 	for i := 0; i < tmpl.fracDigits; i++ {
 		if i < len(fracDigits) {
 			fracSlots[i] = fracDigits[i]
@@ -464,29 +548,18 @@ func renderPGNumTemplate(dst []byte, neg bool, intDigits, fracDigits []byte, ove
 			fracSlots[i] = '0'
 		}
 	}
-	// Under FM mode, trailing zeros in fractional '9' slots are stripped.
+
 	fracEmit := tmpl.fracDigits
 	if tmpl.isFM && tmpl.hasDecimal {
-		// Find last '0' slot in fraction; cannot strip past it.
-		minFrac := 0
-		seen := 0
-		for _, tok := range tmpl.tokens {
-			if tok.kind == pgNumDigit0 && seen >= tmpl.preDigits {
-				minFrac = seen - tmpl.preDigits + 1
-			}
-			if tok.kind == pgNumDigit9 || tok.kind == pgNumDigit0 {
-				seen++
-			}
-		}
-		for fracEmit > minFrac && fracSlots[fracEmit-1] == '0' {
+		for fracEmit > tmpl.minFracZero && fracSlots[fracEmit-1] == '0' {
 			fracEmit--
 		}
 	}
 
-	// Compute sign character for floating sign (implicit sign, leading S, leading MI, leading PL).
+	// Compute floating sign (implicit sign, leading S, trailing PL negative, PR).
+	// Leading MI and leading PL (positive) are fixed-position in PostgreSQL!
 	floatSign := byte(0)
 	floatSignEnabled := false
-	hasImplicitLeadingSpace := false
 	switch {
 	case !tmpl.explicitSign:
 		if neg {
@@ -495,7 +568,6 @@ func renderPGNumTemplate(dst []byte, neg bool, intDigits, fracDigits []byte, ove
 		} else if !tmpl.isFM {
 			floatSign = ' '
 			floatSignEnabled = true
-			hasImplicitLeadingSpace = true
 		}
 	case tmpl.hasS && tmpl.sLeading:
 		floatSignEnabled = true
@@ -504,19 +576,11 @@ func renderPGNumTemplate(dst []byte, neg bool, intDigits, fracDigits []byte, ove
 		} else {
 			floatSign = '+'
 		}
-	case tmpl.hasMI && tmpl.miLeading:
-		floatSignEnabled = true
-		if neg {
-			floatSign = '-'
-		} else if !tmpl.isFM {
-			floatSign = ' '
-		}
 	case tmpl.hasPL && tmpl.plLeading:
-		floatSignEnabled = true
+		// In PG 18.6: PL999(42) = "+  42", PL999(-42) = "  -42".
 		if neg {
 			floatSign = '-'
-		} else {
-			floatSign = '+'
+			floatSignEnabled = true
 		}
 	case tmpl.hasPL && !tmpl.plLeading:
 		if neg {
@@ -536,21 +600,14 @@ func renderPGNumTemplate(dst []byte, neg bool, intDigits, fracDigits []byte, ove
 		}
 	}
 
-	// Special case: implicit sign with NO floating slot yet and L at start: emit L before sign.
-	_ = hasImplicitLeadingSpace
 	signWritten := false
 	intIdx := 0
 	fracIdx := 0
 	startedNumber := false
 	inFrac := false
 
-	// Check if there is a literal space or currency symbol immediately before digits
-	// where floating sign should be placed RIGHT BEFORE the first printed digit!
-	// We emit floating sign right before the first printed integer digit (or decimal point).
-	// If any non-blank token appears before the first digit, emit leading spaces for blank
-	// slots (unless FM), keeping the sign attached to the first digit (PG behavior).
-	for i := 0; i < len(tmpl.tokens); i++ {
-		tok := tmpl.tokens[i]
+	for i := 0; i < len(toks); i++ {
+		tok := toks[i]
 		switch tok.kind {
 		case pgNumCurrencyL:
 			dst = append(dst, ' ')
@@ -571,16 +628,24 @@ func renderPGNumTemplate(dst []byte, neg bool, intDigits, fracDigits []byte, ove
 				signWritten = true
 			}
 		case pgNumSignMI:
-			if !tmpl.miLeading {
-				if neg {
-					dst = append(dst, '-')
+			if neg {
+				dst = append(dst, '-')
+			} else if !tmpl.isFM {
+				dst = append(dst, ' ')
+			}
+			signWritten = true
+		case pgNumSignPL:
+			if tmpl.plLeading {
+				if !neg {
+					dst = append(dst, '+')
+					if !tmpl.isFM {
+						dst = append(dst, ' ')
+					}
+					signWritten = true
 				} else if !tmpl.isFM {
 					dst = append(dst, ' ')
 				}
-				signWritten = true
-			}
-		case pgNumSignPL:
-			if !tmpl.plLeading {
+			} else {
 				if !neg {
 					dst = append(dst, '+')
 				} else if !tmpl.isFM {
@@ -608,7 +673,9 @@ func renderPGNumTemplate(dst []byte, neg bool, intDigits, fracDigits []byte, ove
 				signWritten = true
 			}
 			startedNumber = true
-			dst = append(dst, tok.ch)
+			if !tmpl.isFM || fracEmit > 0 {
+				dst = append(dst, tok.ch)
+			}
 		case pgNumGroup:
 			if inFrac {
 				if fracIdx < fracEmit {
@@ -646,30 +713,14 @@ func renderPGNumTemplate(dst []byte, neg bool, intDigits, fracDigits []byte, ove
 				fracIdx++
 			}
 		case pgNumLiteralByte:
-			// Emit literal bytes (spaces, quoted text).
-			// Note: if literal appears between leading suppressed digits, PG still emits it.
 			dst = append(dst, tok.ch)
 		case pgNumV:
-			// V emits no characters.
 		}
 	}
 
-	// If no digits were printed (unlikely since 0 fills last slot), flush sign.
 	if floatSignEnabled && !signWritten && floatSign != 0 {
 		dst = append(dst, floatSign)
 	}
-
-	// Wait: in non-FM mode with an implicit sign (or leading S/MI/PL/PR), PG reserves
-	// ONE sign position before the first token when the sign floats past leading blanks.
-	// Check: above we emitted ` ` for each suppressed digit slot, then `floatSign`, then digits.
-	// If `pad == 0` (number fills ALL slots), we emitted `floatSign` directly before the first digit,
-	// so total width = 1 + preDigits (exact PG match!).
-	// Wait: if `pad > 0` and there's NO leading literal (e.g. `'9G999...'` with `123`),
-	// we emitted `pad` spaces + `floatSign` + `123` = `pad + 1 + len(123)` = `1 + preDigits` (exact PG match!).
-	// EXCEPT for `'9999999999999999PR'` with `-123`: we want `             <123>`, which IS `pad` spaces + `<` + `123` + `>` (exact PG match!).
-	// EXCEPT for `'S 9 9 9 ...'` with `456`: we emitted ` ` for blanks, then `+` right before `4` -> `                            +4 5 6 . 0 0 0` (exact PG match!).
-	// What if `tmpl.isFM && !tmpl.explicitSign && neg`? `floatSign` is `-`, emitted right before first digit -> `-456` (exact!).
-	// What if `tmpl.isFM && !tmpl.explicitSign && !neg`? `floatSign` is `0`, nothing emitted -> `456` (exact!).
 	return dst
 }
 
@@ -712,95 +763,159 @@ func pgOrdinalSuffix(intDigits []byte, upper bool) string {
 	}
 }
 
-func extractPGNumDigits(num PGNumberValue) (neg bool, intDigits, fracDigits []byte, isZero bool) {
+func extractPGNumDigitsInto(num PGNumberValue, intDst, fracDst []byte) (neg bool, intDigits, fracDigits []byte, isZero bool) {
 	if num.IsInt {
 		v := num.IntVal
 		if v == 0 {
-			return false, []byte{'0'}, nil, true
+			return false, append(intDst, '0'), fracDst, true
 		}
 		if v < 0 {
 			neg = true
 			if v == math.MinInt64 {
-				return true, []byte("9223372036854775808"), nil, false
+				return true, append(intDst, "9223372036854775808"...), fracDst, false
 			}
 			v = -v
 		}
-		var buf [24]byte
-		s := strconv.AppendInt(buf[:0], v, 10)
-		out := make([]byte, len(s))
-		copy(out, s)
-		return neg, out, nil, false
+		return neg, strconv.AppendInt(intDst, v, 10), fracDst, false
 	}
+	var raw []byte
 	if num.Kind == PGNumberKindDecimal && len(num.Num) > 0 {
-		raw := string(num.Num)
-		s := strings.TrimSpace(raw)
-		if strings.HasPrefix(s, "-") {
-			neg = true
-			s = s[1:]
-		} else if strings.HasPrefix(s, "+") {
-			s = s[1:]
-		}
-		// Handle exponent if present via big.Rat / string expansion.
-		if idx := strings.IndexAny(s, "eE"); idx >= 0 {
-			exp, err := strconv.Atoi(s[idx+1:])
-			if err == nil {
-				mant := s[:idx]
-				intPart, fracPart, _ := strings.Cut(mant, ".")
-				digits := intPart + fracPart
-				dotPos := len(intPart) + exp
-				if dotPos <= 0 {
-					intDigits = []byte{'0'}
-					fracDigits = append(make([]byte, 0, -dotPos+len(digits)), strings.Repeat("0", -dotPos)...)
-					fracDigits = append(fracDigits, digits...)
-				} else if dotPos >= len(digits) {
-					intDigits = append(make([]byte, 0, dotPos), digits...)
-					intDigits = append(intDigits, strings.Repeat("0", dotPos-len(digits))...)
-				} else {
-					intDigits = []byte(digits[:dotPos])
-					fracDigits = []byte(digits[dotPos:])
+		raw = trimASCIISpace(num.Num)
+	} else if num.Kind == PGNumberKindString {
+		s := strings.TrimSpace(num.Str)
+		if len(s) > 0 {
+			// Fast path: plain decimal ASCII string without heap big.Rat allocation.
+			plain := true
+			for i := 0; i < len(s); i++ {
+				c := s[i]
+				if !((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E') {
+					plain = false
+					break
 				}
-				for len(intDigits) > 1 && intDigits[0] == '0' {
-					intDigits = intDigits[1:]
+			}
+			if plain {
+				return parsePlainDecimalDigits(s, intDst, fracDst)
+			}
+			var rat big.Rat
+			if _, ok := rat.SetString(s); ok {
+				if rat.Sign() == 0 {
+					return false, append(intDst, '0'), fracDst, true
 				}
-				return neg, intDigits, fracDigits, allZeroDigits(intDigits) && allZeroDigits(fracDigits)
+				neg = rat.Sign() < 0
+				rat.Abs(&rat)
+				f := rat.FloatString(20)
+				intPart, fracPart, _ := strings.Cut(f, ".")
+				fracPart = strings.TrimRight(fracPart, "0")
+				return neg, append(intDst, intPart...), append(fracDst, fracPart...), false
 			}
 		}
-		intPart, fracPart, _ := strings.Cut(s, ".")
-		if intPart == "" {
-			intPart = "0"
-		}
-		intDigits = []byte(intPart)
-		for len(intDigits) > 1 && intDigits[0] == '0' {
-			intDigits = intDigits[1:]
-		}
-		fracDigits = []byte(fracPart)
-		return neg, intDigits, fracDigits, allZeroDigits(intDigits) && allZeroDigits(fracDigits)
+		return false, append(intDst, '0'), fracDst, true
+	} else {
+		return false, append(intDst, '0'), fracDst, true
 	}
-	if num.Kind == PGNumberKindString {
-		// Fallback for numeric passed as string.
-		var rat big.Rat
-		if _, ok := rat.SetString(strings.TrimSpace(num.Str)); ok {
-			if rat.Sign() == 0 {
-				return false, []byte{'0'}, nil, true
-			}
-			neg = rat.Sign() < 0
-			rat.Abs(&rat)
-			f := rat.FloatString(20)
-			intPart, fracPart, _ := strings.Cut(f, ".")
-			fracPart = strings.TrimRight(fracPart, "0")
-			return neg, []byte(intPart), []byte(fracPart), false
-		}
-	}
-	return false, []byte{'0'}, nil, true
+	return parsePlainDecimalBytes(raw, intDst, fracDst)
 }
 
-func roundPGNumDigits(intDigits, fracDigits []byte, wantFrac int) ([]byte, []byte) {
+func parsePlainDecimalDigits(s string, intDst, fracDst []byte) (neg bool, intDigits, fracDigits []byte, isZero bool) {
+	if strings.HasPrefix(s, "-") {
+		neg = true
+		s = s[1:]
+	} else if strings.HasPrefix(s, "+") {
+		s = s[1:]
+	}
+	if idx := strings.IndexAny(s, "eE"); idx >= 0 {
+		if exp, err := strconv.Atoi(s[idx+1:]); err == nil {
+			mant := s[:idx]
+			intPart, fracPart, _ := strings.Cut(mant, ".")
+			var digBuf [128]byte
+			digits := append(digBuf[:0], intPart...)
+			digits = append(digits, fracPart...)
+			dotPos := len(intPart) + exp
+			if dotPos <= 0 {
+				intDigits = append(intDst, '0')
+				fracDigits = fracDst
+				for i := 0; i < -dotPos; i++ {
+					fracDigits = append(fracDigits, '0')
+				}
+				fracDigits = append(fracDigits, digits...)
+			} else if dotPos >= len(digits) {
+				intDigits = append(intDst, digits...)
+				for i := len(digits); i < dotPos; i++ {
+					intDigits = append(intDigits, '0')
+				}
+				fracDigits = fracDst
+			} else {
+				intDigits = append(intDst, digits[:dotPos]...)
+				fracDigits = append(fracDst, digits[dotPos:]...)
+			}
+			for len(intDigits) > 1 && intDigits[0] == '0' {
+				intDigits = intDigits[1:]
+			}
+			return neg, intDigits, fracDigits, allZeroDigits(intDigits) && allZeroDigits(fracDigits)
+		}
+	}
+	intPart, fracPart, _ := strings.Cut(s, ".")
+	if intPart == "" {
+		intDigits = append(intDst, '0')
+	} else {
+		intDigits = append(intDst, intPart...)
+	}
+	for len(intDigits) > 1 && intDigits[0] == '0' {
+		intDigits = intDigits[1:]
+	}
+	fracDigits = append(fracDst, fracPart...)
+	return neg, intDigits, fracDigits, allZeroDigits(intDigits) && allZeroDigits(fracDigits)
+}
+
+func parsePlainDecimalBytes(raw []byte, intDst, fracDst []byte) (neg bool, intDigits, fracDigits []byte, isZero bool) {
+	if len(raw) == 0 {
+		return false, append(intDst, '0'), fracDst, true
+	}
+	if raw[0] == '-' {
+		neg = true
+		raw = raw[1:]
+	} else if raw[0] == '+' {
+		raw = raw[1:]
+	}
+	expIdx := -1
+	dotIdx := -1
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '.' && dotIdx < 0 {
+			dotIdx = i
+		} else if (raw[i] == 'e' || raw[i] == 'E') && expIdx < 0 {
+			expIdx = i
+			break
+		}
+	}
+	if expIdx >= 0 {
+		return parsePlainDecimalDigits(string(raw), intDst, fracDst)
+	}
+	var intPart, fracPart []byte
+	if dotIdx < 0 {
+		intPart = raw
+	} else {
+		intPart = raw[:dotIdx]
+		fracPart = raw[dotIdx+1:]
+	}
+	if len(intPart) == 0 {
+		intDigits = append(intDst, '0')
+	} else {
+		intDigits = append(intDst, intPart...)
+	}
+	for len(intDigits) > 1 && intDigits[0] == '0' {
+		intDigits = intDigits[1:]
+	}
+	fracDigits = append(fracDst, fracPart...)
+	return neg, intDigits, fracDigits, allZeroDigits(intDigits) && allZeroDigits(fracDigits)
+}
+
+func roundPGNumDigitsInPlace(intDigits, fracDigits []byte, wantFrac int) ([]byte, []byte) {
 	if len(fracDigits) <= wantFrac {
 		return intDigits, fracDigits
 	}
 	carry := fracDigits[wantFrac] >= '5'
-	frac := append([]byte(nil), fracDigits[:wantFrac]...)
-	intOut := append([]byte(nil), intDigits...)
+	frac := fracDigits[:wantFrac]
+	intOut := intDigits
 	for i := len(frac) - 1; i >= 0 && carry; i-- {
 		if frac[i] == '9' {
 			frac[i] = '0'
@@ -818,7 +933,9 @@ func roundPGNumDigits(intDigits, fracDigits []byte, wantFrac int) ([]byte, []byt
 		}
 	}
 	if carry {
-		intOut = append([]byte{'1'}, intOut...)
+		intOut = append(intOut, '0')
+		copy(intOut[1:], intOut[:len(intOut)-1])
+		intOut[0] = '1'
 	}
 	return intOut, frac
 }

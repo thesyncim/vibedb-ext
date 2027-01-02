@@ -19,8 +19,12 @@ func TestAppendPGToCharNumber(t *testing.T) {
 		{PGNumberValue{IsInt: true, IntVal: 42}, "FMRN", "XLII"},
 		{PGNumberValue{IsInt: true, IntVal: 42}, "FMrn", "xlii"},
 		{PGNumberValue{Kind: PGNumberKindDecimal, Num: []byte("12.345")}, "FM99.99", "12.35"},
-		{PGNumberValue{Kind: PGNumberKindDecimal, Num: []byte("1234.5")}, "FM9.99EEEE", "1.23e+03"},
+		{PGNumberValue{Kind: PGNumberKindDecimal, Num: []byte("1234.5")}, "9.99EEEE", " 1.23e+03"},
 		{PGNumberValue{IsInt: true, IntVal: 99999}, "FM99", "##"},
+		{PGNumberValue{IsInt: true, IntVal: -42}, "MI999", "- 42"},
+		{PGNumberValue{IsInt: true, IntVal: 42}, "PL999", "+  42"},
+		{PGNumberValue{IsInt: true, IntVal: -42}, "PL999", "  -42"},
+		{PGNumberValue{IsInt: true, IntVal: 22}, "FM99nd", "22n"},
 	}
 	for _, tc := range tests {
 		got, err := AppendPGToCharNumber(nil, tc.num, tc.fmt)
