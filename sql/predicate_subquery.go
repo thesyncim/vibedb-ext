@@ -53,6 +53,22 @@ func (p *Parser) parsePredicateSubquery(exists bool) (*SelectStmt, error) {
 	return sub, nil
 }
 
+// parseJoinOnScalarSubquery parses a scalar subquery inside a JOIN ON clause,
+// preserving forward alias candidates so references to tables joined later are
+// reported with a clear error instead of resolving as local schemaless paths.
+func (p *Parser) parseJoinOnScalarSubquery() (*SelectStmt, error) {
+	capture := p.beginPredicateCorrelation()
+	if capture.source > 0 {
+		capture.source--
+	}
+	sub, err := p.parseSubqueryScoped(false, &capture.scope, capture)
+	if err != nil {
+		return nil, err
+	}
+	sub.Correlation = p.finishCorrelationCapture(capture, false, true)
+	return sub, nil
+}
+
 func (p *Parser) beginPredicateCorrelation() *correlationCapture {
 	state := p.correlationState()
 	capture := state.captures.one()

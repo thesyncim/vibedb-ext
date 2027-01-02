@@ -394,6 +394,68 @@ func TestNestedPredicateCorrelationPreservesLexicalDepth(t *testing.T) {
 	checkStatementInvariants(t, stmt)
 }
 
+func TestScalarSubqueryInJoinOn(t *testing.T) {
+	t.Run("gorm left join nested correlated", func(t *testing.T) {
+		const src = `SELECT c.column_name
+			FROM information_schema.columns AS c
+			JOIN pg_type AS pgt ON c.udt_name = pgt.typname
+			LEFT JOIN pg_catalog.pg_description AS pd
+			  ON pd.objsubid = c.ordinal_position
+			 AND pd.objoid = (
+			   SELECT oid FROM pg_catalog.pg_class
+			   WHERE relname = c.table_name
+			     AND relnamespace = (
+			       SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = c.table_schema
+			     )
+			 )
+			WHERE c.table_catalog = 'postgres' AND c.table_name = 'items'`
+		stmt, err := Parse(src)
+		if err != nil {
+			t.Fatalf("Parse failed: %v", err)
+		}
+		on := stmt.From[2].On
+		if on == nil || !on.Residual || len(on.Keys) != 1 {
+			t.Fatalf("LEFT JOIN ON = %+v, want 1 hash key + residual", on)
+		}
+		rhs := on.Expr.Kids[1]
+		if rhs.Kind != ExprScalarCompare || rhs.ScalarRight == nil || rhs.ScalarRight.Kind != ScalarSubquery {
+			t.Fatalf("rhs = %+v, want ExprScalarCompare with ScalarSubquery", rhs)
+		}
+		sub := rhs.ScalarRight.Subquery()
+		if sub.Correlation == nil || len(sub.Correlation.Bindings) != 2 {
+			t.Fatalf("outer subquery correlation = %+v, want 2 bindings", sub.Correlation)
+		}
+		checkStatementInvariants(t, stmt)
+	})
+
+	t.Run("reversed scalar subquery", func(t *testing.T) {
+		const src = `SELECT a.id FROM accounts a LEFT JOIN regions r ON (SELECT i.region FROM items i WHERE i.account = a.id) = r.id`
+		stmt, err := Parse(src)
+		if err != nil {
+			t.Fatalf("Parse failed: %v", err)
+		}
+		on := stmt.From[1].On
+		if on == nil || !on.Residual || on.Expr.Kind != ExprScalarCompare {
+			t.Fatalf("LEFT JOIN ON = %+v, want residual ExprScalarCompare", on)
+		}
+		checkStatementInvariants(t, stmt)
+	})
+
+	t.Run("rejects multi-column", func(t *testing.T) {
+		const src = `SELECT a.id FROM accounts a JOIN regions r ON a.id = (SELECT i.account, i.region FROM items i)`
+		if _, err := Parse(src); err == nil || !strings.Contains(err.Error(), "subquery must return only one column") {
+			t.Fatalf("err = %v, want single-column error", err)
+		}
+	})
+
+	t.Run("rejects forward table reference", func(t *testing.T) {
+		const src = `SELECT a.id FROM accounts a JOIN regions r ON a.id = (SELECT i.account FROM items i WHERE i.region = later_t.id) JOIN later_tbl later_t ON later_t.id = r.id`
+		if _, err := Parse(src); err == nil || !strings.Contains(err.Error(), "joined later") {
+			t.Fatalf("err = %v, want joined-later error", err)
+		}
+	})
+}
+
 func TestPredicateCorrelationUTF8PositionRebasing(t *testing.T) {
 	const src = `SELECT q.id FROM (` +
 		`SELECT "é".id FROM outer_docs AS "é" WHERE EXISTS (` +
@@ -452,12 +514,6 @@ func TestPredicateSubqueryInJoinOnIsPositionedFeatureRefusal(t *testing.T) {
 			src: `SELECT a.id FROM accounts a JOIN regions r ON a.id NOT IN (` +
 				`SELECT i.account FROM items i WHERE i.region = r.id)`,
 			at: "IN (",
-		},
-		{
-			name: "scalar",
-			src: `SELECT a.id FROM accounts a JOIN regions r ON a.id = (` +
-				`SELECT i.account FROM items i WHERE i.region = r.id)`,
-			at: "(SELECT",
 		},
 	}
 	for _, test := range valid {
