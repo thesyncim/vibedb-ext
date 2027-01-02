@@ -306,7 +306,7 @@ func (p *printer) column(c *ResultColumn) {
 	name := c.Alias
 	switch {
 	case c.Window != nil:
-		p.window(c.Window)
+		p.window(c.Window, c.AggFilter)
 	case c.Agg != AggNone:
 		p.aggregate(c.Agg, c.AggDistinct, c.Path, nil, c.AggSeparator, c.AggOrder, c.AggFilter)
 	case c.Scalar != nil && c.Scalar.Kind == ScalarPredicate:

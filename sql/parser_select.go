@@ -181,12 +181,6 @@ func (p *Parser) parseResultColumn() (ResultColumn, error) {
 					return col, err
 				}
 				if p.atKeyword(kwOver) {
-					if aggFilter != nil {
-						return col, newFeatureNotSupportedError(
-							p.lx.src, aggFilter.Pos,
-							"FILTER on a window aggregate is not supported",
-						)
-					}
 					if agg > AggMax || len(aggOrder) != 0 {
 						return col, newFeatureNotSupportedError(
 							p.lx.src, col.Pos,
@@ -199,6 +193,7 @@ func (p *Parser) parseResultColumn() (ResultColumn, error) {
 					}
 					window.Distinct = distinctPos >= 0
 					col.Window = window
+					col.AggFilter = aggFilter
 				} else {
 					if argScalar != nil {
 						col.Scalar = p.newAggregateCall(agg, col.Pos, nil, argScalar, distinctPos >= 0, aggSep, aggOrder, aggFilter)
