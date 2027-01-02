@@ -270,11 +270,20 @@ const (
 	// TableFunctionUnnest expands one or more arrays into rows, element i of
 	// every argument forming row i; shorter arrays are padded with NULL.
 	TableFunctionUnnest TableFunctionKind = iota + 1
+	// TableFunctionJSONArrayElements expands a JSON/JSONB array into one row
+	// per element as JSON/JSONB (column "value").
+	TableFunctionJSONArrayElements
+	// TableFunctionJSONArrayElementsText expands a JSON/JSONB array into one
+	// row per element as text (column "value").
+	TableFunctionJSONArrayElementsText
 )
 
 // TableFunction is the payload of a RelationFunction FROM item.
 type TableFunction struct {
 	Kind TableFunctionKind
+	// Name is the lowercased SQL function spelling (for example
+	// "jsonb_array_elements"). Empty means "unnest" for TableFunctionUnnest.
+	Name string
 	// Args are the authored argument expressions, in order.
 	Args []*ScalarExpr
 	// Ordinality appends a 1-based bigint row-number column (WITH ORDINALITY).
@@ -756,7 +765,7 @@ const (
 	ExprRegex
 	// ExprJSONExists is Path ? key, Path ?| ARRAY[...], or Path ?& ARRAY[...].
 	ExprJSONExists
-	// ExprArrayQuant is Value <op> ANY(Path) / Value <op> ALL(Path).
+	// ExprArrayQuant is Value <op> ANY(Path|Subquery) / Value <op> ALL(Path|Subquery).
 	// Insensitive=true marks ALL; false marks ANY/SOME.
 	ExprArrayQuant
 	// ExprMatch is Path [NOT] ==> Value, full-text match. Value must be a

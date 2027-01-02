@@ -378,3 +378,136 @@ func TestUnnestAndRowValueSignedNumericLiterals(t *testing.T) {
 		}
 	}
 }
+
+func TestQuantifiedSubqueryPredicates(t *testing.T) {
+	tests := []struct {
+		name       string
+		sql        string
+		wantAll    bool
+		wantOp     CmpOp
+		correlated bool
+		scalarLeft bool
+		params     int
+	}{
+		{
+			name:   "any_select",
+			sql:    `SELECT a FROM t1 WHERE a = ANY(SELECT b FROM t2)`,
+			wantOp: OpEq,
+		},
+		{
+			name:    "all_select",
+			sql:     `SELECT a FROM t1 WHERE a <> ALL(SELECT b FROM t2)`,
+			wantAll: true,
+			wantOp:  OpNe,
+		},
+		{
+			name:   "some_select",
+			sql:    `SELECT a FROM t1 WHERE a > SOME(SELECT b FROM t2)`,
+			wantOp: OpGt,
+		},
+		{
+			name:       "correlated_any",
+			sql:        `SELECT o.id FROM outer_docs o WHERE o.x = ANY(SELECT i.y FROM inner_docs i WHERE i.owner = o.id)`,
+			wantOp:     OpEq,
+			correlated: true,
+		},
+		{
+			name:       "correlated_all",
+			sql:        `SELECT o.id FROM outer_docs o WHERE o.x > ALL(SELECT i.y FROM inner_docs i WHERE i.owner = o.id)`,
+			wantAll:    true,
+			wantOp:     OpGt,
+			correlated: true,
+		},
+		{
+			name:       "scalar_left_any",
+			sql:        `SELECT a FROM t1 WHERE a + 1 = ANY(SELECT b FROM t2 WHERE c = ?)`,
+			wantOp:     OpEq,
+			scalarLeft: true,
+			params:     1,
+		},
+		{
+			name:   "with_cte_inside_any",
+			sql:    `SELECT a FROM t1 WHERE a = ANY(WITH c AS (SELECT b FROM t2) SELECT b FROM c)`,
+			wantOp: OpEq,
+		},
+		{
+			name:    "values_inside_all",
+			sql:     `SELECT a FROM t1 WHERE a > ALL(VALUES (1), (2))`,
+			wantAll: true,
+			wantOp:  OpGt,
+		},
+		{
+			name:   "union_inside_any",
+			sql:    `SELECT a FROM t1 WHERE a = ANY((SELECT b FROM t2) UNION (SELECT c FROM t3))`,
+			wantOp: OpEq,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stmt, err := Parse(tc.sql)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", tc.sql, err)
+			}
+			checkStatementInvariants(t, stmt)
+			if stmt.Params != tc.params {
+				t.Fatalf("Params = %d, want %d", stmt.Params, tc.params)
+			}
+			e := stmt.Where
+			if e == nil || e.Kind != ExprArrayQuant || e.Subquery == nil {
+				t.Fatalf("Where = %+v, want ExprArrayQuant with Subquery", e)
+			}
+			if e.Insensitive != tc.wantAll || e.Op != tc.wantOp {
+				t.Fatalf("quantifier = (all=%v, op=%v), want (all=%v, op=%v)", e.Insensitive, e.Op, tc.wantAll, tc.wantOp)
+			}
+			if tc.scalarLeft {
+				if e.ScalarLeft == nil || e.Path != nil {
+					t.Fatalf("expected ScalarLeft only, got %+v", e)
+				}
+			} else if e.Path == nil || e.ScalarLeft != nil {
+				t.Fatalf("expected Path only, got %+v", e)
+			}
+			if tc.correlated {
+				if e.Subquery.Correlation == nil || len(e.Subquery.Correlation.Bindings) == 0 {
+					t.Fatalf("expected correlation bindings, got %+v", e.Subquery.Correlation)
+				}
+				wantPos := strings.LastIndex(tc.sql, "o.id")
+				if got := e.Subquery.Correlation.Bindings[0].Pos; got != wantPos {
+					t.Fatalf("binding pos = %d, want %d", got, wantPos)
+				}
+			} else if e.Subquery.Correlation != nil {
+				t.Fatalf("unexpected correlation metadata: %+v", e.Subquery.Correlation)
+			}
+			printed, err := AppendSelect(nil, stmt)
+			if err != nil {
+				t.Fatalf("AppendSelect(%q): %v", tc.sql, err)
+			}
+			if _, err := Parse(string(printed)); err != nil {
+				t.Fatalf("re-parse printed %q (from %q): %v", printed, tc.sql, err)
+			}
+		})
+	}
+
+	// SELECT-list / CASE WHEN deferred resolution.
+	selStmt, err := Parse(`SELECT CASE WHEN a = ANY(SELECT b FROM t2 WHERE t2.owner = t1.id) THEN 1 ELSE 0 END FROM t1`)
+	if err != nil {
+		t.Fatalf("Parse CASE WHEN ANY(SELECT ...): %v", err)
+	}
+	checkStatementInvariants(t, selStmt)
+	whenPred := selStmt.Columns[0].Scalar.Whens[0].Predicate
+	if whenPred == nil || whenPred.Kind != ExprArrayQuant || whenPred.Subquery == nil ||
+		whenPred.Subquery.Correlation == nil || len(whenPred.Subquery.Correlation.Bindings) != 1 {
+		t.Fatalf("unexpected CASE WHEN ANY(SELECT ...) AST: %+v", whenPred)
+	}
+
+	// JOIN ON refuses quantified subqueries like other predicate subqueries.
+	if _, err := Parse(`SELECT t1.a FROM t1 JOIN t2 ON t1.a = ANY(SELECT t3.b FROM t3)`); err == nil {
+		t.Fatal("expected JOIN ON ANY(SELECT ...) to fail")
+	} else if !strings.Contains(err.Error(), "predicate subqueries in JOIN ON") {
+		t.Fatalf("unexpected JOIN ON error: %v", err)
+	}
+
+	// HAVING rejects quantified subqueries.
+	if _, err := Parse(`SELECT a FROM t1 GROUP BY a HAVING a = ANY(SELECT b FROM t2)`); err == nil {
+		t.Fatal("expected HAVING ANY(SELECT ...) to fail")
+	}
+}

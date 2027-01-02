@@ -476,6 +476,19 @@ func (b *literalBinder) predicate(owner *SelectStmt, e *Expr, base int) {
 			}
 			b.compareOperand(left, op, &e.List[i], base)
 		}
+	case ExprArrayQuant:
+		if e.Subquery != nil {
+			left := owner.leafType(e)
+			if e.ScalarLeft != nil {
+				left = b.scalarType(e.ScalarLeft, base)
+			}
+			column := b.singleColumnType(e.Subquery, base)
+			if left == SQLTypeUnknown {
+				b.literal(e.ScalarLeft, column, base)
+				break
+			}
+			b.comparable(left, e.Op.String(), column)
+		}
 	case ExprScalarCompare:
 		if e.Op >= OpEq && e.Op <= OpGe {
 			b.compareScalars(e.ScalarLeft, e.Op.String(), e.ScalarRight, base)

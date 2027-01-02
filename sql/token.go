@@ -40,6 +40,8 @@ const (
 	tokDoubleColon         // ::, PostgreSQL's left-chaining postfix cast operator
 	tokJSONArrow           // ->, constant JSON path segment
 	tokJSONText            // ->>, terminal JSON path segment returned as text
+	tokJSONHashArrow       // #>, JSON path extraction
+	tokJSONHashText        // #>>, JSON path extraction returned as text
 	tokRegexMatch          // ~
 	tokRegexIMatch         // ~*
 	tokRegexNotMatch       // !~

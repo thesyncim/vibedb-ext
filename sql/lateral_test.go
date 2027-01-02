@@ -405,3 +405,155 @@ func (spec *CorrelationSpec) hasAnyReference(path *PathExpr) bool {
 	_, ok := spec.referenceBinding(path)
 	return ok
 }
+
+func TestLateralJSONArrayElements(t *testing.T) {
+	tests := []struct {
+		name     string
+		sql      string
+		wantKind TableFunctionKind
+		wantName string
+		wantCols []string
+		wantOrd  bool
+		wantType SQLType
+	}{
+		{
+			name:     "comma_lateral_jsonb",
+			sql:      `SELECT d.id, elem.value FROM docs d, LATERAL jsonb_array_elements(d.items) AS elem`,
+			wantKind: TableFunctionJSONArrayElements,
+			wantName: "jsonb_array_elements",
+			wantCols: []string{"value"},
+			wantType: SQLTypeJSONB,
+		},
+		{
+			name:     "cross_join_lateral_jsonb",
+			sql:      `SELECT d.id, elem.value FROM docs d CROSS JOIN LATERAL jsonb_array_elements(d.items) AS elem`,
+			wantKind: TableFunctionJSONArrayElements,
+			wantName: "jsonb_array_elements",
+			wantCols: []string{"value"},
+			wantType: SQLTypeJSONB,
+		},
+		{
+			name:     "left_join_lateral_text_alias",
+			sql:      `SELECT d.id, e.tag FROM docs d LEFT JOIN LATERAL jsonb_array_elements_text(d.tags) AS e(tag) ON TRUE`,
+			wantKind: TableFunctionJSONArrayElementsText,
+			wantName: "jsonb_array_elements_text",
+			wantCols: []string{"tag"},
+			wantType: SQLTypeText,
+		},
+		{
+			name:     "json_array_elements_ordinality",
+			sql:      `SELECT d.id, e.value, e.ordinality FROM docs d CROSS JOIN LATERAL json_array_elements(d.items) WITH ORDINALITY AS e`,
+			wantKind: TableFunctionJSONArrayElements,
+			wantName: "json_array_elements",
+			wantCols: []string{"value", "ordinality"},
+			wantOrd:  true,
+			wantType: SQLTypeJSON,
+		},
+		{
+			name:     "json_array_elements_text_ordinality_alias",
+			sql:      `SELECT d.id, e.val, e.ord FROM docs d CROSS JOIN LATERAL json_array_elements_text(d.items) WITH ORDINALITY AS e(val, ord)`,
+			wantKind: TableFunctionJSONArrayElementsText,
+			wantName: "json_array_elements_text",
+			wantCols: []string{"val", "ord"},
+			wantOrd:  true,
+			wantType: SQLTypeText,
+		},
+		{
+			name:     "pg_catalog_lateral",
+			sql:      `SELECT d.id, elem.value FROM docs d CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(d.items) AS elem`,
+			wantKind: TableFunctionJSONArrayElements,
+			wantName: "jsonb_array_elements",
+			wantCols: []string{"value"},
+			wantType: SQLTypeJSONB,
+		},
+		{
+			name:     "implicit_lateral_comma",
+			sql:      `SELECT d.id, elem.value FROM docs d, jsonb_array_elements(d.items) AS elem`,
+			wantKind: TableFunctionJSONArrayElements,
+			wantName: "jsonb_array_elements",
+			wantCols: []string{"value"},
+			wantType: SQLTypeJSONB,
+		},
+		{
+			name:     "nested_json_arrow_arg",
+			sql:      `SELECT d.id, elem.value FROM docs d CROSS JOIN LATERAL jsonb_array_elements(d.data -> 'items') AS elem`,
+			wantKind: TableFunctionJSONArrayElements,
+			wantName: "jsonb_array_elements",
+			wantCols: []string{"value"},
+			wantType: SQLTypeJSONB,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stmt, err := Parse(tc.sql)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", tc.sql, err)
+			}
+			checkStatementInvariants(t, stmt)
+			if len(stmt.From) != 2 {
+				t.Fatalf("got %d FROM items, want 2", len(stmt.From))
+			}
+			ref := &stmt.From[1]
+			if ref.Kind != RelationFunction || ref.Function == nil {
+				t.Fatalf("FROM[1] = %+v, want RelationFunction", ref)
+			}
+			fn := ref.Function
+			if fn.Kind != tc.wantKind || fn.Name != tc.wantName || fn.Ordinality != tc.wantOrd {
+				t.Fatalf("fn = (kind=%d, name=%q, ord=%v), want (%d, %q, %v)",
+					fn.Kind, fn.Name, fn.Ordinality, tc.wantKind, tc.wantName, tc.wantOrd)
+			}
+			if len(fn.Columns) != len(tc.wantCols) {
+				t.Fatalf("columns = %v, want %v", fn.Columns, tc.wantCols)
+			}
+			for i, want := range tc.wantCols {
+				if fn.Columns[i] != want {
+					t.Fatalf("columns[%d] = %q, want %q", i, fn.Columns[i], want)
+				}
+			}
+			if got := fn.columnType([]Segment{{Key: fn.Columns[0]}}); got != tc.wantType {
+				t.Fatalf("columnType(%q) = %v, want %v", fn.Columns[0], got, tc.wantType)
+			}
+			if tc.wantOrd {
+				if got := fn.columnType([]Segment{{Key: fn.Columns[1]}}); got != SQLTypeInt8 {
+					t.Fatalf("ordinality columnType(%q) = %v, want SQLTypeInt8", fn.Columns[1], got)
+				}
+			}
+			if stmt.Columns[1].Path == nil || stmt.Columns[1].Path.Source != 1 {
+				t.Fatalf("column 1 source = %+v, want source 1", stmt.Columns[1].Path)
+			}
+			printed, err := AppendSelect(nil, stmt)
+			if err != nil {
+				t.Fatalf("AppendSelect(%q): %v", tc.sql, err)
+			}
+			if _, err := Parse(string(printed)); err != nil {
+				t.Fatalf("re-parse printed %q (from %q): %v", printed, tc.sql, err)
+			}
+		})
+	}
+
+	// LATERAL generate_series works through unified tryParseTableFuncRef dispatch.
+	gsStmt, err := Parse(`SELECT d.id, g.n FROM docs d CROSS JOIN LATERAL generate_series(1, 3) AS g(n)`)
+	if err != nil {
+		t.Fatalf("LATERAL generate_series: %v", err)
+	}
+	checkStatementInvariants(t, gsStmt)
+
+	// Invalid shapes are rejected cleanly.
+	for _, bad := range []struct {
+		src string
+		msg string
+	}{
+		{`SELECT * FROM docs d CROSS JOIN LATERAL jsonb_array_elements() AS elem`, "requires 1 argument"},
+		{`SELECT * FROM docs d CROSS JOIN LATERAL jsonb_array_elements(d.a, d.b) AS elem`, "accepts only 1 argument"},
+		{`SELECT * FROM docs d CROSS JOIN LATERAL UNNEST AS elem`, "expected '(' after LATERAL UNNEST"},
+		{`SELECT * FROM docs d CROSS JOIN LATERAL jsonb_array_elements AS elem`, "parenthesized SELECT derived table or a function call"},
+	} {
+		_, err := Parse(bad.src)
+		if err == nil {
+			t.Fatalf("expected error for %q", bad.src)
+		}
+		if !strings.Contains(err.Error(), bad.msg) {
+			t.Fatalf("%q: err = %v, want substring %q", bad.src, err, bad.msg)
+		}
+	}
+}

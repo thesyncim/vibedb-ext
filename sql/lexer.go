@@ -255,6 +255,12 @@ func (lx *lexer) next() token {
 		}
 		return token{kind: tokBitAnd, pos: start}
 	case '#':
+		if lx.accept('>') {
+			if lx.accept('>') {
+				return token{kind: tokJSONHashText, pos: start}
+			}
+			return token{kind: tokJSONHashArrow, pos: start}
+		}
 		return token{kind: tokBitXor, pos: start}
 	case '^':
 		return errorToken(start, "bitwise operators are not supported")

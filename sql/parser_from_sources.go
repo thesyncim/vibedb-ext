@@ -283,6 +283,67 @@ func (p *Parser) parseUnnestFunctionRef(ref TableRef, pos int) (TableRef, error)
 	return ref, p.rejectDuplicateRangeAlias(ref)
 }
 
+// parseJSONArrayElementsRef parses FROM [LATERAL]
+// json[b]_array_elements[_text](expr) [WITH ORDINALITY] [AS alias [(c1 [, c2])]].
+// Argument paths may reference earlier FROM items (implicit or explicit LATERAL)
+// or outer query relations inside a subquery.
+func (p *Parser) parseJSONArrayElementsRef(
+	kind TableFunctionKind,
+	fnName string,
+	ref TableRef,
+	pos int,
+) (TableRef, error) {
+	p.advance() // '('
+	if p.tok.kind == tokRParen {
+		return ref, p.errfHere("%s requires 1 argument", fnName)
+	}
+	fn := &TableFunction{Kind: kind, Name: fnName}
+	scope := funcArgScope{start: len(p.pending), limit: len(p.from)}
+	arg, err := p.parseScalarExpression(scalarJoin)
+	if err != nil {
+		return ref, err
+	}
+	fn.Args = append(fn.Args, arg)
+	if p.tok.kind == tokComma {
+		return ref, p.errfHere("%s accepts only 1 argument", fnName)
+	}
+	if err := p.expect(tokRParen, "')' after "+fnName+"(...)"); err != nil {
+		return ref, err
+	}
+	scope.end = len(p.pending)
+	if scope.end > scope.start {
+		p.funcArgScopes = append(p.funcArgScopes, scope)
+	}
+	fn.Ordinality = p.acceptWithOrdinality()
+	alias, err := p.parseTableAlias()
+	if err != nil {
+		return ref, err
+	}
+	hasAlias := alias != ""
+	if !hasAlias {
+		alias = fnName
+	}
+	numCols := 1
+	if fn.Ordinality {
+		numCols = 2
+	}
+	fn.Columns = p.names.allocDirty(numCols)
+	fn.Columns[0] = "value"
+	if fn.Ordinality {
+		fn.Columns[1] = "ordinality"
+	}
+	if err := p.parseUnnestColumnAliases(fn.Columns); err != nil {
+		return ref, err
+	}
+	ref.Kind = RelationFunction
+	ref.Function = fn
+	ref.Name = ""
+	ref.Alias = alias
+	ref.HasAlias = hasAlias
+	ref.Pos = pos
+	return ref, p.rejectDuplicateRangeAlias(ref)
+}
+
 // parseGenerateSeriesTableRef lowers PostgreSQL FROM generate_series(start, stop [, step]) [AS alias [(col)]]
 // into a native RelationDerived VALUES relation.
 func (p *Parser) parseGenerateSeriesTableRef(ref TableRef, pos int) (TableRef, error) {

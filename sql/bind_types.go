@@ -571,6 +571,17 @@ func (fn *TableFunction) columnType(segments []Segment) SQLType {
 	if last := len(fn.Columns) - 1; fn.Ordinality && last >= 0 && segments[0].Key == fn.Columns[last] {
 		return SQLTypeInt8
 	}
+	if len(fn.Columns) > 0 && segments[0].Key == fn.Columns[0] {
+		switch fn.Kind {
+		case TableFunctionJSONArrayElements:
+			if fn.Name == "json_array_elements" {
+				return SQLTypeJSON
+			}
+			return SQLTypeJSONB
+		case TableFunctionJSONArrayElementsText:
+			return SQLTypeText
+		}
+	}
 	return SQLTypeUnknown
 }
 

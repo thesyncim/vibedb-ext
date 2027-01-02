@@ -380,10 +380,14 @@ func (p *printer) tableRef(ref *TableRef, index int) {
 		alias = ref.HasAlias
 	case RelationFunction:
 		fn := ref.Function
-		p.word("unnest(")
+		name := "unnest"
+		if fn.Name != "" {
+			name = fn.Name
+		}
+		p.word(name + "(")
 		inner := p.scope
 		p.scope = inner.before(index)
-		wrapFirst := len(fn.Args) > 0 && allUnnestArgsLiteralArrays(fn.Args)
+		wrapFirst := fn.Kind == TableFunctionUnnest && len(fn.Args) > 0 && allUnnestArgsLiteralArrays(fn.Args)
 		p.list(len(fn.Args), func(i int) {
 			if i == 0 && wrapFirst {
 				p.group(fn.Args[i])
