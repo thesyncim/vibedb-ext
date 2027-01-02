@@ -12,7 +12,7 @@ func TestTypeModifiersAreRecorded(t *testing.T) {
 		"VARCHAR": "", "VARCHAR(12)": "VARCHAR(12)", "character varying": "", "character varying(3)": "VARCHAR(3)",
 		"CHAR": "BPCHAR(1)", "character(3)": "BPCHAR(3)", "bpchar": "", "TEXT": "",
 		"NUMERIC": "NUMERIC", "numeric(5)": "NUMERIC(5,0)", "DECIMAL(5, 2)": "NUMERIC(5,2)", "numeric(3,-2)": "NUMERIC(3,-2)",
-		"varchar(3)[]": "",
+		"varchar(3)[]": "VARCHAR(3)[]",
 	} {
 		var stmt Statement
 		if err := p.ParseStatement(&stmt, "CREATE TABLE t (id INT PRIMARY KEY, v "+typ+")"); err != nil {

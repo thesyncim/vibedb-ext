@@ -423,6 +423,9 @@ func (expr *ScalarExpr) CastTypeName() string {
 	case ScalarCastNumeric:
 		return numericTypeName(expr.CastHint)
 	case ScalarCastJSON:
+		if expr.CastHint == ScalarCastHintJSONB {
+			return "jsonb"
+		}
 		return "json"
 	default:
 		return ""

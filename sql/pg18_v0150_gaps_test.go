@@ -393,3 +393,62 @@ func TestPG18V0150EmptyCreateTableAndDatabaseDDL(t *testing.T) {
 		}
 	}
 }
+
+func TestPG18V0150ArrayColumnSQLTypePreserved(t *testing.T) {
+	ddl := `CREATE TABLE arr_tbl (
+		tags TEXT[],
+		nums BIGINT[],
+		ints INTEGER[],
+		smalls SMALLINT[],
+		flags BOOLEAN[],
+		amts NUMERIC(10, 2)[],
+		ids UUID[],
+		ts TIMESTAMPTZ[],
+		docs JSONB[],
+		names VARCHAR[],
+		codes VARCHAR(8)[],
+		times TIME(3)[],
+		vecs VECTOR(3)[],
+		raw ARRAY
+	)`
+	stmt, err := ParseStatement(ddl)
+	if err != nil {
+		t.Fatalf("ParseStatement(arr_tbl): %v", err)
+	}
+	want := []string{
+		"TEXT[]",
+		"BIGINT[]",
+		"INTEGER[]",
+		"SMALLINT[]",
+		"BOOLEAN[]",
+		"NUMERIC(10,2)[]",
+		"UUID[]",
+		"TIMESTAMPTZ[]",
+		"JSONB[]",
+		"VARCHAR[]",
+		"VARCHAR(8)[]",
+		"TIME(3)[]",
+		"VECTOR(3)[]",
+		"",
+	}
+	cols := stmt.CreateTable.Columns
+	if len(cols) != len(want) {
+		t.Fatalf("len(Columns) = %d, want %d", len(cols), len(want))
+	}
+	for i, w := range want {
+		if cols[i].Type&TypeArray == 0 {
+			t.Errorf("col %d (%s): Type = %v, want TypeArray", i, cols[i].Path.Segments[0].Key, cols[i].Type)
+		}
+		if cols[i].SQLType != w {
+			t.Errorf("col %d (%s): SQLType = %q, want %q", i, cols[i].Path.Segments[0].Key, cols[i].SQLType, w)
+		}
+	}
+
+	// ScalarExpr.CastTypeName distinguishes jsonb from json (F8 PR #2947).
+	if got := (&ScalarExpr{Kind: ScalarCast, Cast: ScalarCastJSON, CastHint: ScalarCastHintJSONB}).CastTypeName(); got != "jsonb" {
+		t.Fatalf("CastTypeName(jsonb) = %q, want %q", got, "jsonb")
+	}
+	if got := (&ScalarExpr{Kind: ScalarCast, Cast: ScalarCastJSON}).CastTypeName(); got != "json" {
+		t.Fatalf("CastTypeName(json) = %q, want %q", got, "json")
+	}
+}
