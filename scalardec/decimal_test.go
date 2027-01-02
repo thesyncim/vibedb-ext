@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/thesyncim/vibedb-ext/alloctest"
 	"github.com/thesyncim/vibedb-ext/filterterm"
 )
 
@@ -48,6 +49,68 @@ func TestDecimalOperations(t *testing.T) {
 	_, _, err = d.Binary(Add, []byte("1"), []byte("2"), 9, nil, tight)
 	if !errors.Is(err, ErrBudget) {
 		t.Fatalf("want ErrBudget, got %v", err)
+	}
+}
+
+func TestDecimalModuloReuse(t *testing.T) {
+	var d Decimal
+	budget := NewBudget(1 << 20)
+	dst := make([]byte, 0, 64)
+	for _, tc := range []struct{ left, right, want string }{
+		{"-10.500", "3.0", "-1.500"},
+		{"10.50", "-3", "1.50"},
+		{"-9", "-3.00", "0.00"},
+		{"1.5", "2", "1.5"},
+		{"1000000000000000000000000000123", "1000000000000000000000000000000", "1.23e2"},
+	} {
+		out, start, err := d.Binary(Modulo, []byte(tc.left), []byte(tc.right), 0, dst, budget)
+		if err != nil || string(out[start:]) != tc.want {
+			t.Fatalf("%s %% %s = %s, %v, want %s", tc.left, tc.right, out[start:], err, tc.want)
+		}
+	}
+	_, _, err := d.Binary(Modulo, []byte("5"), []byte("0.00"), 17, dst, budget)
+	var zero *DivisionByZeroError
+	if !errors.As(err, &zero) || zero.Position() != 17 {
+		t.Fatalf("want zero divisor at byte 17, got %v", err)
+	}
+	// Division and modulo use the same scratch. Exercise both after an error.
+	left, right := []byte("16383"), []byte("2")
+	run := func() {
+		out, start, err := d.Binary(Modulo, left, right, 0, dst, budget)
+		if err != nil || string(out[start:]) != "1" {
+			t.Fatalf("remainder = %q, %v", out[start:], err)
+		}
+	}
+	if _, _, err := d.Binary(Divide, left, right, 0, dst, budget); err != nil {
+		t.Fatal(err)
+	}
+	if n := alloctest.PerRun(100, run); n != 0 {
+		t.Fatalf("warm modulo allocated %v times per call", n)
+	}
+}
+
+func BenchmarkDecimalModulo(b *testing.B) {
+	for _, tc := range []struct{ name, left, right string }{
+		{"integer", "16383", "2"},
+		{"fractional", "-12345.6789", "3.50"},
+		{"wide", "99999999999999999999999999999999999999", "97"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var d Decimal
+			left, right := []byte(tc.left), []byte(tc.right)
+			budget := NewBudget(1 << 20)
+			dst, _, err := d.Binary(Modulo, left, right, 0, nil, budget)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				dst, _, err = d.Binary(Modulo, left, right, 0, dst[:0], budget)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
@@ -104,6 +167,7 @@ func FuzzDecimalBinary(f *testing.F) {
 	f.Add([]byte("1.25"), []byte("2.5"), uint8(Add))
 	f.Add([]byte("100"), []byte("3"), uint8(Divide))
 	f.Add([]byte("999999999999999999999"), []byte("1"), uint8(Multiply))
+	f.Add([]byte("-10.500"), []byte("3.0"), uint8(Modulo))
 	f.Fuzz(func(t *testing.T, left, right []byte, op uint8) {
 		var d Decimal
 		b := NewBudget(1 << 20)

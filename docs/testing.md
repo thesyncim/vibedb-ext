@@ -70,6 +70,22 @@ GOEXPERIMENT=simd go test -run='^$' -bench='.' -benchtime=250ms -benchmem .
 go test -run='^$' -bench='.' -benchtime=250ms -benchmem ./statstatements
 ```
 
+## Exact decimal remainder
+
+`scalardec.Decimal` reuses the quotient and remainder buffers across calls.
+Give each concurrent caller its own decimal workspace and reuse the output
+slice. The remainder takes the dividend's sign and preserves the larger
+display scale of the two operands.
+
+```sh
+GOEXPERIMENT=simd go test ./scalardec -run '^TestDecimalModuloReuse$' -bench '^BenchmarkDecimalModulo$' -cpu=1 -benchmem -benchtime=150ms -count=10
+```
+
+On an Apple M4 Max with Go 1.27.0, darwin/arm64, the median of ten warm
+measurements was 62.28 ns for integer inputs, 90.32 ns for fractional inputs
+and 193.2 ns for a 38-digit dividend. All three measured 0 B/op and
+0 allocs/op. Growing the workspace for larger values can still allocate.
+
 ## Native plans
 
 ```sh
