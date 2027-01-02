@@ -10,7 +10,7 @@ type FunctionParam struct {
 }
 
 // CreateFunctionStmt is one parsed CREATE [OR REPLACE] FUNCTION statement
-// supporting LANGUAGE wasm, LANGUAGE sql, and LANGUAGE plpgsql.
+// supporting LANGUAGE plan, LANGUAGE sql, and LANGUAGE plpgsql.
 type CreateFunctionStmt struct {
 	Schema     string
 	Name       string
@@ -19,7 +19,6 @@ type CreateFunctionStmt struct {
 	ReturnType string
 	Language   string
 	Source     string
-	Symbol     string
 	Strict     bool
 	RawDDL     string
 	Pos        int
@@ -49,8 +48,8 @@ type SetConfigStmt struct {
 }
 
 // SetFuncResolver installs an optional case-insensitive resolver for dynamically
-// registered scalar functions (such as runtime WASM UDFs created via
-// CREATE FUNCTION ... LANGUAGE wasm). When nil, only built-in SQL and extension
+// registered scalar functions (such as native plan functions created via
+// CREATE FUNCTION ... LANGUAGE plan). When nil, only built-in SQL and extension
 // functions are recognized as function calls.
 func (p *Parser) SetFuncResolver(fn func(name string) bool) {
 	p.funcResolver = fn
@@ -360,7 +359,7 @@ func (p *Parser) parseCreateFunction(orReplace bool) error {
 		}
 	}
 
-	var hasLang, hasAs, hasSymbol, explicitStrict bool
+	var hasLang, hasAs, explicitStrict bool
 	for p.tok.kind != tokEOF && p.tok.kind != tokSemicolon {
 		if p.createFunc.ReturnType == "TRIGGER" && !tokenTextEqual(p.tok, "LANGUAGE") && !p.atKeyword(kwAs) {
 			return p.featureNotSupportedHere("unsupported trigger function attribute")
@@ -383,8 +382,8 @@ func (p *Parser) parseCreateFunction(orReplace bool) error {
 			if p.createFunc.ReturnType == "TRIGGER" && lang != "plpgsql" {
 				return newFeatureNotSupportedError(p.lx.src, langPos, "trigger functions require LANGUAGE plpgsql")
 			}
-			if lang != "wasm" && lang != "sql" && lang != "plpgsql" {
-				return newFeatureNotSupportedError(p.lx.src, langPos, "CREATE FUNCTION only supports LANGUAGE wasm, sql, or plpgsql")
+			if lang != "plan" && lang != "sql" && lang != "plpgsql" {
+				return newFeatureNotSupportedError(p.lx.src, langPos, "CREATE FUNCTION only supports LANGUAGE plan, sql, or plpgsql")
 			}
 			p.createFunc.Language = lang
 			hasLang = true
@@ -400,18 +399,6 @@ func (p *Parser) parseCreateFunction(orReplace bool) error {
 			p.createFunc.Source = p.internToken(p.tok)
 			p.advance()
 			hasAs = true
-
-		case tokenTextEqual(p.tok, "SYMBOL"):
-			if hasSymbol {
-				return p.errHere("duplicate SYMBOL clause in CREATE FUNCTION")
-			}
-			p.advance()
-			if p.tok.kind != tokString && p.tok.kind != tokIdent && p.tok.kind != tokQuotedIdent {
-				return p.errHere("expected export symbol string or identifier after SYMBOL")
-			}
-			p.createFunc.Symbol = p.internToken(p.tok)
-			p.advance()
-			hasSymbol = true
 
 		case tokenTextEqual(p.tok, "STRICT"):
 			p.createFunc.Strict = true
@@ -506,7 +493,7 @@ func (p *Parser) parseCreateFunction(orReplace bool) error {
 	}
 
 	if !hasLang {
-		return p.errHere("CREATE FUNCTION requires LANGUAGE wasm, sql, or plpgsql")
+		return p.errHere("CREATE FUNCTION requires LANGUAGE plan, sql, or plpgsql")
 	}
 	if procedure && p.createFunc.Language != "plpgsql" {
 		for _, param := range params {
@@ -562,10 +549,8 @@ func (p *Parser) parseDropFunction() error {
 				if err != nil {
 					return err
 				}
-				if procedure && !outputOnly {
-					p.dropFunc.Types = append(p.dropFunc.Types, typ)
-				}
 				if !outputOnly {
+					p.dropFunc.Types = append(p.dropFunc.Types, typ)
 					arity++
 				}
 				if p.tok.kind != tokComma {
@@ -814,4 +799,10 @@ func (p *Parser) parseCall(dst *Statement) error {
 	c.Params = p.params
 	dst.Kind, dst.Call = KindCall, c
 	return p.expectEnd()
+}
+
+// IsBuiltinScalar reports names the SQL parser resolves before the function catalog.
+func IsBuiltinScalar(name string) bool {
+	_, ok := builtinScalarFuncName(token{kind: tokIdent, text: name})
+	return ok
 }

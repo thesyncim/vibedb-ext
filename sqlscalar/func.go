@@ -120,7 +120,7 @@ func (r *State) evalFunc(
 		return r.evalMiscNonStrictFunc(name, argIdx, argc, arena, intermediate, intermediateCharge)
 	}
 
-	// Built-in ext/ extension functions and runtime WASM UDFs manage their own
+	// Built-in ext/ extension functions and native plan functions manage their own
 	// enablement checks and strict/non-strict NULL semantics.
 	if r.isExtOrCustomFunc(name) {
 		return r.evalExtOrCustomFunc(name, argIdx, arena)

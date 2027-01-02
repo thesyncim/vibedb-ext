@@ -25,6 +25,9 @@ func L2DistanceF32(a, b []float32) float64 {
 	return math.Sqrt(l2DistSqF32Impl(a, b))
 }
 
+// SquaredL2DistanceF32 computes sum((a[i]-b[i])^2) without a square root.
+func SquaredL2DistanceF32(a, b []float32) float64 { return l2DistSqF32Impl(a, b) }
+
 // CosineDistanceF32 computes 1 - (a·b)/(||a||*||b||) in a single fused pass.
 // Returns NaN if either vector has zero norm, matching pgvector.
 func CosineDistanceF32(a, b []float32) float64 {

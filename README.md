@@ -3,15 +3,35 @@
 Pure-Go PostgreSQL-compatible extension pack extracted from [VibeDB](https://github.com/thesyncim/vibedb), built on [`vibekit`](https://github.com/thesyncim/vibekit), [`vibemem`](https://github.com/thesyncim/vibemem), [`vibevec`](https://github.com/thesyncim/vibevec), [`vibetin`](https://github.com/thesyncim/vibetin), [`vibegraph`](https://github.com/thesyncim/vibegraph), [`vibejson`](https://github.com/thesyncim/vibejson), and [`vibedb-corpus`](https://github.com/thesyncim/vibedb-corpus).
 
 - **Zero CGO**, **zero `unsafe` pointer conversions** (`sql/parser_read_reuse.go` uses compile-time `unsafe.Sizeof` only for retention accounting), **zero `vibedb` dependency**
-- **Owned-module dependency set**: stdlib, `github.com/cespare/xxhash/v2 v2.3.0`, `golang.org/x/sys v0.51.0`, and `thesyncim/*` modules (`vibekit v0.5.0`, `vibemem v0.3.0`, `vibevec v0.2.0`, `vibetin v0.1.0`, `vibegraph v0.2.0`, `vibejson v0.11.1`, `vibeexpr v0.3.0`, `vibedb-corpus v0.2.0`; transitive `github.com/pierrec/lz4/v4 v4.1.28 // indirect`)
+- Dependencies and exact versions are listed in [go.mod](go.mod).
 - **Zero-allocation hot paths**: lock-free copy-on-write snapshot dispatch (`managerSlot` packed `uint64` in `bytemap.Table`), bounded scratch pools, and RCU-sharded `statstatements.Registry`
 - **Go 1.27 SIMD**: optional `GOEXPERIMENT=simd` acceleration via `simd/archsimd` on `amd64` (AVX2, exiting via `archsimd.ClearAVXUpperBits()`) and `arm64` (NEON), with pure-Go scalar fallbacks everywhere else
 - **Host-decoupled hooks**: `colbert_maxsim` and `pg_stat_statements` integrate cleanly via small callbacks/interfaces
 
+## Write a typed rule
+
+```go
+type Points int64
+rule, err := plan.Binary(func(reads, likes plan.Value[Points]) plan.Value[Points] {
+    total := reads.Add(likes.Mul(likes.Const(5)))
+    return likes.Less(likes.Const(3)).Choose(reads, total)
+})
+```
+
+The callback builds a verified expression once. Call `rule.EvalBatch` with
+borrowed columns, or generate `CREATE FUNCTION` with `rule.SQL("points", false)`.
+See [authoring plans](docs/plans.md) for a complete example and the trust boundary.
+
+Run `go run ./examples/shortlist` to filter 16,384 creators by a shared
+follower, then score only 256 embeddings. On an Apple M4 Max the median
+was 94.4 µs, versus 335.7 µs scoring every embedding before applying the
+same graph predicate. Both reused their buffers and allocated zero bytes
+per warm search. [Reproduce the measurements](docs/testing.md#native-plans).
+
 ## Install
 
 ```bash
-go get github.com/thesyncim/vibedb-ext@v0.6.0
+go get github.com/thesyncim/vibedb-ext
 ```
 
 Requires Go 1.27 or newer.
@@ -95,7 +115,7 @@ Unified 4-modality cost planner and zero-allocation physical executor (`!noext`,
 
 Storage-independent SQL extension dispatch metadata and zero-allocation similarity/sparsevec operator evaluators:
 
-- **`UndefinedFunctionError`** (SQLSTATE `42883`), **`CustomFuncProvider`**, **`CustomFunc`**, **`BatchCustomFunc`**, **`BuiltinExtensionProvider`**, **`IsPGCoreExtFallback`**, **`IsSparseVecLiteral`**, **`IsDenseVecLiteral`**.
+- **`UndefinedFunctionError`** (SQLSTATE `42883`), **`CustomFuncProvider`**, **`CustomFunc`**, **`BuiltinExtensionProvider`**, **`IsPGCoreExtFallback`**, **`IsSparseVecLiteral`**, **`IsDenseVecLiteral`**.
 - **`TrgmOps`** (`%` match, `<->` distance, `Similarity`) and **`SparseVecOps`** (`<#>`, `<=>`, `<->`) evaluated through `vibetin/trgm` and `vibevec/sparsevec` at `0 B/op, 0 allocs/op` (`!noext`, with `noext` stubs).
 
 ### `github.com/thesyncim/vibedb-ext/indexcodec`

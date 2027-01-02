@@ -69,3 +69,32 @@ Reproduce the Apple M4 Max benchmark table reported in [README.md](../README.md)
 GOEXPERIMENT=simd go test -run='^$' -bench='.' -benchtime=250ms -benchmem .
 go test -run='^$' -bench='.' -benchtime=250ms -benchmem ./statstatements
 ```
+
+## Native plans
+
+```sh
+go test ./plan ./examples/...
+go test -tags nojit ./plan ./examples/...
+GOEXPERIMENT=simd go test -race ./...
+GOEXPERIMENT=simd go test ./plan ./examples/shortlist -run '^$' -bench . -benchmem -count 3 -benchtime 250ms
+go test ./plan -run '^$' -fuzz '^FuzzParse$' -fuzztime 10s
+go test ./plan -run '^$' -fuzz '^FuzzAffine$' -fuzztime 10s
+```
+
+Apple M4 Max, darwin/arm64, Go 1.27.0, SIMD enabled. Each value is the
+median of three 250 ms samples. All rows reported 0 B/op and 0 allocs/op.
+
+| Warm operation | Median |
+| --- | ---: |
+| 1,024 integers, direct Go loop computing 3x + 7 | 312.7 ns |
+| 1,024 integers, verified affine plan | 301.6 ns |
+| 16,384 embeddings, 256 dimensions, score before graph selection | 335.7 µs |
+| Same graph and embeddings, select before scoring | 94.4 µs |
+
+The integer loops were close enough that their ordering can change across
+runs. Graph selection retained one creator in 64 on a synthetic fixture.
+Both search orders produced the same best ID and score. The result depends
+on selectivity, degree distribution, vector width and cache locality.
+Timings exclude compilation, graph construction, binding, workspace
+growth and SQL materialization. The SQL integration tests live in
+VibeDB under `examples/extensions` and `sql/driver`.

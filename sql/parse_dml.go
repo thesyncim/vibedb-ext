@@ -742,7 +742,7 @@ func (p *Parser) parseDo(dst *Statement) error {
 			languageIs := func(name string) bool { return p.tok.text == name || tokenTextEqual(p.tok, name) }
 			switch {
 			case languageIs("plpgsql"):
-			case languageIs("sql"), languageIs("c"), languageIs("internal"), languageIs("wasm"):
+			case languageIs("sql"), languageIs("c"), languageIs("internal"), languageIs("plan"):
 				return p.featureNotSupportedHere("DO supports only LANGUAGE plpgsql")
 			default:
 				return &unknownDoLanguage{newParseError(p.lx.src, p.tok.pos, "unknown DO language "+p.tok.text)}

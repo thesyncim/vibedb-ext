@@ -255,3 +255,25 @@ func lookupName[V any](idx *bytemap.Table[V], name string) (V, bool) {
 	}
 	return idx.GetString(name)
 }
+
+// DeclaresScalar reserves names exported by linked extensions even before
+// installation. Use on DDL paths to avoid shadowing a durable SQL function
+// when a currently disabled extension is enabled later.
+func (r *Registry) DeclaresScalar(name string) bool {
+	if r == nil {
+		return false
+	}
+	snap := r.loadSnap()
+	if snap == nil {
+		return false
+	}
+	name = normalizeName(name)
+	for i := range snap.exts {
+		for _, fn := range snap.exts[i].ScalarFuncs {
+			if fn.Name == name {
+				return true
+			}
+		}
+	}
+	return false
+}
