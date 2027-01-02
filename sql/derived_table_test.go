@@ -229,6 +229,21 @@ func TestDerivedRelationsAreValidJoinOperands(t *testing.T) {
 	}
 }
 
+func TestTableColumnAliasPosition(t *testing.T) {
+	for _, src := range []string{
+		`SELECT * FROM docs AS d /* ( */ (id)`,
+		`SELECT * FROM (SELECT 'Ω' FROM docs) AS "x()" (id)`,
+	} {
+		stmt, err := Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := stmt.From[0].ColumnAliasPos, strings.Index(src, "(id)"); got != want {
+			t.Errorf("%s: column alias list offset = %d, want %d", src, got, want)
+		}
+	}
+}
+
 func TestDerivedTableColumnAliasListsPreserveNames(t *testing.T) {
 	for _, test := range []struct {
 		src         string

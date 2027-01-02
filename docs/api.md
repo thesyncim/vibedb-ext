@@ -249,8 +249,9 @@ projections and graph operations.
 - Generator & types: `ColType` (`ColInteger`, `ColNumeric`, `ColString`, `ColBoolean`), `Column`, `Index`, `Table`, `Schema`, `Generator`, `NewGenerator(seed uint64) *Generator`, `Predicate`, `Discrepancy`
 - Schema & oracles: `ExecSchema`, `CheckTLP`, `CheckTLPGroupBy`, `CheckTLPJoin`, `CheckNoREC`, `RunTLPSeed`, `RunNoRECSeed`, `RunDQPSeed`, `RunDMLMaintenanceSeed`, `RunColumnarVsDocumentSeed`
 
-The columnar oracle reads `plan.access_path` from the aggregate probe’s JSON
-`EXPLAIN` result and requires `columnar_scan`. It compares results against
+The columnar oracle requests `EXPLAIN (FORMAT JSON)` for the aggregate probe.
+The sole input of the aggregate must scan `items` with `Access Path` set to
+`columnar_scan`. The oracle compares results against
 both indexed and unindexed document tables.
 
 ## Package `tpch`
@@ -288,5 +289,9 @@ Extracted verbatim from `vibedb/planner` (33 production files, zero `vibedb` dep
 ## Package `sql`
 
 `import "github.com/thesyncim/vibedb-ext/sql"`
+
+`TableRef.ColumnAliasPos` gives the byte offset of the opening parenthesis
+when `ColumnAliasCount` is nonzero. Binders can point diagnostics at the
+list even when the relation contains a nested query or comments.
 
 Extracted verbatim from `vibedb/sql` (80 production files, zero `vibedb` dependencies, zero CGO; `parser_read_reuse.go` uses compile-time `unsafe.Sizeof` only). Covers the PostgreSQL-compatible SQL lexer, parser, AST, expression/date/time literal parsing, DDL/DML/query normalization, and prepared-statement reuse accounting.

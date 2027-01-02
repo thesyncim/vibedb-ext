@@ -374,6 +374,9 @@ type TableRef struct {
 	// into VALUES column names, so catalog-aware validation can report exact
 	// PostgreSQL arity mismatches (SQLSTATE 42P10) before failing closed.
 	ColumnAliasCount int
+	// ColumnAliasPos is the byte offset of the opening parenthesis when
+	// ColumnAliasCount is nonzero.
+	ColumnAliasPos int
 	// ColumnAliases preserves the explicit column alias names from a table or
 	// derived-table column alias list (`FROM t AS f(a, b)`,
 	// `FROM (SELECT ...) AS d(a, b)`) when the list is not lowered into VALUES
