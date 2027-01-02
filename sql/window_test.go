@@ -359,6 +359,158 @@ func TestWindowNestedUTF8PositionRebase(t *testing.T) {
 	}
 }
 
+func TestWindowAggregateFilter(t *testing.T) {
+	tests := []struct {
+		name      string
+		src       string
+		wantKind  WindowFunctionKind
+		distinct  bool
+		hasArg    bool
+		hasScalar bool
+		params    int
+	}{
+		{
+			name:     "count star filter",
+			src:      `SELECT COUNT(*) FILTER (WHERE active = true) OVER (PARTITION BY team ORDER BY seq) AS n FROM t`,
+			wantKind: WindowCount,
+		},
+		{
+			name:     "count distinct filter",
+			src:      `SELECT COUNT(DISTINCT user_id) FILTER (WHERE score >= 10) OVER (PARTITION BY team) FROM t`,
+			wantKind: WindowCount,
+			distinct: true,
+			hasArg:   true,
+		},
+		{
+			name:     "sum filter with params",
+			src:      `SELECT SUM(amount) FILTER (WHERE status = ?) OVER (PARTITION BY account ORDER BY seq ROWS BETWEEN ? PRECEDING AND ? FOLLOWING) FROM t`,
+			wantKind: WindowSum,
+			hasArg:   true,
+			params:   3,
+		},
+		{
+			name:      "avg scalar arg filter",
+			src:       `SELECT AVG(price * qty) FILTER (WHERE qty > 0 AND cancelled IS NULL) OVER (ORDER BY ts) FROM t`,
+			wantKind:  WindowAvg,
+			hasScalar: true,
+		},
+		{
+			name:     "min filter named window",
+			src:      `SELECT MIN(v) FILTER (WHERE v > 0) OVER w FROM t WINDOW w AS (PARTITION BY grp ORDER BY seq)`,
+			wantKind: WindowMin,
+			hasArg:   true,
+		},
+		{
+			name:     "max filter empty over",
+			src:      `SELECT MAX(v) FILTER (WHERE flag = true) OVER () FROM t`,
+			wantKind: WindowMax,
+			hasArg:   true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stmt, err := Parse(tc.src)
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", tc.src, err)
+			}
+			col := stmt.Columns[0]
+			if col.Window == nil {
+				t.Fatalf("expected Window on column 0, got %+v", col)
+			}
+			if col.AggFilter == nil {
+				t.Fatalf("expected AggFilter on column 0, got %+v", col)
+			}
+			if col.Window.Kind != tc.wantKind {
+				t.Fatalf("window kind = %v, want %v", col.Window.Kind, tc.wantKind)
+			}
+			if col.Window.Distinct != tc.distinct {
+				t.Fatalf("window distinct = %v, want %v", col.Window.Distinct, tc.distinct)
+			}
+			if (col.Window.Argument != nil) != tc.hasArg {
+				t.Fatalf("window argument = %+v, want present=%v", col.Window.Argument, tc.hasArg)
+			}
+			if (col.Window.ArgumentScalar != nil) != tc.hasScalar {
+				t.Fatalf("window argument scalar = %+v, want present=%v", col.Window.ArgumentScalar, tc.hasScalar)
+			}
+			if stmt.Params != tc.params {
+				t.Fatalf("params = %d, want %d", stmt.Params, tc.params)
+			}
+			if tc.params == 3 {
+				if col.AggFilter.Value.Kind != OperandParam || col.AggFilter.Value.Ordinal != 0 {
+					t.Fatalf("filter param = %+v, want ordinal 0", col.AggFilter.Value)
+				}
+				if got := col.Window.Spec.Frame.Start.Offset.Ordinal; got != 1 {
+					t.Fatalf("frame start param ordinal = %d, want 1", got)
+				}
+				if got := col.Window.Spec.Frame.End.Offset.Ordinal; got != 2 {
+					t.Fatalf("frame end param ordinal = %d, want 2", got)
+				}
+			}
+		})
+	}
+
+	// Ensure EachExpr visits the filter predicate on a window column.
+	stmt, err := Parse(`SELECT SUM(x) FILTER (WHERE y = ?) OVER (PARTITION BY g) FROM t`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	visitedFilter := false
+	if err := EachExpr(stmt, func(*ScalarExpr) error { return nil }, func(e *Expr) error {
+		if e == stmt.Columns[0].AggFilter {
+			visitedFilter = true
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !visitedFilter {
+		t.Fatal("EachExpr did not visit AggFilter on window aggregate column")
+	}
+
+	// Unsupported aggregates/clauses with FILTER + OVER remain rejected.
+	for _, src := range []string{
+		`SELECT STRING_AGG(x, ',') FILTER (WHERE y > 0) OVER () FROM t`,
+		`SELECT SUM(x ORDER BY y) FILTER (WHERE z > 0) OVER () FROM t`,
+		`SELECT SUM(x) FILTER (WHERE y > 0) OVER () + 1 FROM t`,
+		`SELECT SUM(x) FILTER (WHERE y > 0) OVER () > 1 FROM t`,
+	} {
+		t.Run("reject/"+src, func(t *testing.T) {
+			_, err := Parse(src)
+			var unsupported *FeatureNotSupportedError
+			if !errors.As(err, &unsupported) {
+				t.Fatalf("Parse(%q) err = %v, want FeatureNotSupportedError", src, err)
+			}
+		})
+	}
+}
+
+func TestWindowAggregateFilterParserReuse(t *testing.T) {
+	src := `SELECT SUM(amount) FILTER (WHERE active = true AND amount > 0) OVER (PARTITION BY team ORDER BY seq), COUNT(*) FILTER (WHERE ok = true) OVER (PARTITION BY team) FROM t`
+	var parser Parser
+	var stmt SelectStmt
+	if err := parser.Parse(&stmt, src); err != nil {
+		t.Fatal(err)
+	}
+	if stmt.Columns[0].AggFilter == nil || stmt.Columns[1].AggFilter == nil {
+		t.Fatalf("expected AggFilter on both window columns: %+v", stmt.Columns)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := parser.Parse(&stmt, src); err != nil {
+			panic(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("warmed parse allocated %.2f times", allocs)
+	}
+	// Reusing the parser for an unfiltered window column must clear AggFilter.
+	if err := parser.Parse(&stmt, `SELECT SUM(amount) OVER (PARTITION BY team) FROM t`); err != nil {
+		t.Fatal(err)
+	}
+	if stmt.Columns[0].AggFilter != nil {
+		t.Fatalf("stale AggFilter survived parser reuse: %+v", stmt.Columns[0].AggFilter)
+	}
+}
+
 func TestWindowParserWarmedAllocations(t *testing.T) {
 	src := `SELECT ROW_NUMBER() OVER ordered, SUM(score) OVER (ordered RANGE BETWEEN 2.5 PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM scores WINDOW partitioned AS (PARTITION BY team), ordered AS (partitioned ORDER BY score DESC NULLS LAST)`
 	var parser Parser

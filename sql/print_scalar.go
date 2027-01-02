@@ -372,7 +372,7 @@ func (p *printer) scalarAggregate(e *ScalarExpr) {
 
 // --- windows --------------------------------------------------------------
 
-func (p *printer) window(w *WindowExpr) {
+func (p *printer) window(w *WindowExpr, filter *Expr) {
 	p.word(w.Kind.OutputName())
 	p.raw("(")
 	if w.Distinct {
@@ -402,6 +402,11 @@ func (p *printer) window(w *WindowExpr) {
 		}
 	}
 	p.raw(")")
+	if filter != nil {
+		p.word("FILTER (WHERE")
+		p.expr(filter)
+		p.raw(")")
+	}
 	if w.FromLast {
 		p.word("FROM LAST")
 	}
