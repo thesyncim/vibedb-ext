@@ -3,8 +3,11 @@
 package extops
 
 import (
+	"errors"
 	"math"
 	"testing"
+
+	"github.com/thesyncim/vibevec/sparsevec"
 )
 
 func TestUndefinedFunctionError(t *testing.T) {
@@ -131,10 +134,24 @@ func TestSparseVecOpsAndZeroAllocs(t *testing.T) {
 		t.Fatalf("l2 dist got (%v,%v,%v), want (0,true,nil)", l2, ok, err)
 	}
 
-	// Empty sparsevec cosine distance returns 1.0 in vibevec/sparsevec.
+	// Empty (zero-norm) sparsevec cosine distance returns NaN in vibevec/sparsevec,
+	// mapping to SQL NULL (valid=false, err=nil) for pgvector parity.
 	cosEmpty, ok, err := ops.EvalBinaryOp(VectorOpCosineDist, []byte("{}/10"), b)
-	if err != nil || !ok || math.Abs(cosEmpty-1.0) > 1e-5 {
-		t.Fatalf("empty cosine dist got (%v, ok=%v, err=%v), want (1, true, nil)", cosEmpty, ok, err)
+	if err != nil || ok || cosEmpty != 0 {
+		t.Fatalf("empty cosine dist got (%v, ok=%v, err=%v), want (0, false, nil)", cosEmpty, ok, err)
+	}
+	// Dimension mismatches must return errors wrapping sparsevec.ErrDimMismatch.
+	dim3 := []byte("{1:1}/3")
+	dim5 := []byte("{1:1}/5")
+	for _, op := range []VectorOp{VectorOpInnerProduct, VectorOpCosineDist, VectorOpL2Dist} {
+		val, ok, err := ops.EvalBinaryOp(op, dim3, dim5)
+		if !errors.Is(err, sparsevec.ErrDimMismatch) || ok || val != 0 {
+			t.Fatalf("dim mismatch op %d got (%v, ok=%v, err=%v), want (0, false, ErrDimMismatch)", op, val, ok, err)
+		}
+	}
+	// Even empty vectors with mismatched dimensions must error.
+	if val, ok, err := ops.EvalBinaryOp(VectorOpCosineDist, []byte("{}/3"), []byte("{}/5")); !errors.Is(err, sparsevec.ErrDimMismatch) || ok || val != 0 {
+		t.Fatalf("empty dim mismatch cosine got (%v, ok=%v, err=%v), want (0, false, ErrDimMismatch)", val, ok, err)
 	}
 	if _, _, err := ops.EvalBinaryOp(VectorOp(99), a, b); err == nil {
 		t.Fatal("expected error for invalid VectorOp")

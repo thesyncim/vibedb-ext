@@ -59,7 +59,8 @@ type SparseVecOps struct {
 // EvalBinaryOp parses aBytes and bBytes into reusable scratch buffers and
 // evaluates op. Returns (dist, false, nil) when the result is NaN or Inf
 // (mapping to SQL NULL), (dist, true, nil) for finite values, or an error on
-// invalid input or unknown operator.
+// invalid input, dimension mismatch (wrapping sparsevec.ErrDimMismatch), or
+// unknown operator.
 func (o *SparseVecOps) EvalBinaryOp(op VectorOp, aBytes, bBytes []byte) (val float64, valid bool, err error) {
 	if err := sparsevec.ParseBytesInto(&o.a, aBytes); err != nil {
 		return 0, false, err
@@ -70,13 +71,16 @@ func (o *SparseVecOps) EvalBinaryOp(op VectorOp, aBytes, bBytes []byte) (val flo
 	var dist float32
 	switch op {
 	case VectorOpInnerProduct:
-		dist = sparsevec.NegativeInnerProduct(o.a, o.b)
+		dist, err = sparsevec.NegativeInnerProductChecked(o.a, o.b)
 	case VectorOpCosineDist:
-		dist = sparsevec.CosineDistance(o.a, o.b)
+		dist, err = sparsevec.CosineDistanceChecked(o.a, o.b)
 	case VectorOpL2Dist:
-		dist = sparsevec.L2Distance(o.a, o.b)
+		dist, err = sparsevec.L2DistanceChecked(o.a, o.b)
 	default:
 		return 0, false, fmt.Errorf("extops: invalid sparsevec binary op %d", op)
+	}
+	if err != nil {
+		return 0, false, err
 	}
 	f := float64(dist)
 	if math.IsNaN(f) || math.IsInf(f, 0) {

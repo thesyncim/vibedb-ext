@@ -12,7 +12,7 @@ require (
 	github.com/thesyncim/vibekit v0.11.1
 	github.com/thesyncim/vibemem v0.6.4
 	github.com/thesyncim/vibetin v0.4.2
-	github.com/thesyncim/vibevec v0.3.2
+	github.com/thesyncim/vibevec v0.3.3
 	golang.org/x/sys v0.51.0
 )
 
