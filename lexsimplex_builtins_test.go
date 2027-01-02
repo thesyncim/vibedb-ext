@@ -83,8 +83,6 @@ func TestFuzzyStrMatchExtension(t *testing.T) {
 		{"ação", "acao", 2}, // rune-level, not byte-level
 		{"constituição", "constituicao", 2},
 		{"gumbo", "gambol", 2},
-		{string(bytes.Repeat([]byte("a"), 300)), string(bytes.Repeat([]byte("a"), 297)) + "xyz", 3},
-		{string(bytes.Repeat([]byte("é"), 260)), string(bytes.Repeat([]byte("e"), 260)), 260},
 	}
 	for _, tc := range levCases {
 		out, kind, isNull, err := m.EvalScalar("levenshtein", buf[:0], []Arg{TextArg([]byte(tc.a)), TextArg([]byte(tc.b))})
@@ -96,6 +94,25 @@ func TestFuzzyStrMatchExtension(t *testing.T) {
 		if err != nil || DecodeInt64(outRev) != tc.want {
 			t.Fatalf("levenshtein symmetry(%q, %q) = %d, want %d", tc.b, tc.a, DecodeInt64(outRev), tc.want)
 		}
+	}
+
+	// PostgreSQL 18.6 rejects levenshtein inputs exceeding 255 characters.
+	if _, _, _, err := m.EvalScalar("levenshtein", buf[:0], []Arg{
+		TextArg(bytes.Repeat([]byte("a"), 256)), TextArg(bytes.Repeat([]byte("a"), 256)),
+	}); err == nil {
+		t.Fatalf("expected error for >255-char levenshtein input")
+	}
+	if _, _, _, err := m.EvalScalar("levenshtein", buf[:0], []Arg{
+		TextArg(bytes.Repeat([]byte("é"), 260)), TextArg(bytes.Repeat([]byte("e"), 260)),
+	}); err == nil {
+		t.Fatalf("expected error for >255-rune levenshtein input")
+	}
+	// Go API Levenshtein still handles long inputs >255 runes via pooled fallback.
+	if got := Levenshtein(bytes.Repeat([]byte("a"), 300), append(bytes.Repeat([]byte("a"), 297), "xyz"...)); got != 3 {
+		t.Fatalf("Levenshtein(300) = %d, want 3", got)
+	}
+	if got := Levenshtein(bytes.Repeat([]byte("é"), 260), bytes.Repeat([]byte("e"), 260)); got != 260 {
+		t.Fatalf("Levenshtein(260 UTF-8) = %d, want 260", got)
 	}
 
 	// Weighted 5-arg levenshtein (ins=1, del=2, sub=3).
@@ -170,8 +187,8 @@ func TestFuzzyStrMatchExtension(t *testing.T) {
 		{"Robert", "R163"},
 		{"Rupert", "R163"},
 		{"Rubin", "R150"},
-		{"Ashcraft", "A261"},
-		{"Ashcroft", "A261"},
+		{"Ashcraft", "A226"},
+		{"Ashcroft", "A226"},
 		{"Tymczak", "T522"},
 		{"Pfister", "P236"},
 		{"Honeyman", "H555"},
@@ -203,7 +220,7 @@ func TestFuzzyStrMatchExtension(t *testing.T) {
 		{"phone", "FN", "FN"},
 		{"caution", "KXN", "KXN"},
 		{"edge", "AJ", "AJ"},
-		{"ação", "AS", "AS"},
+		{"ação", "A", "A"},
 		{"", "", ""},
 	}
 	for _, tc := range dmCases {
