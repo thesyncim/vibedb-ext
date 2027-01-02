@@ -233,24 +233,7 @@ func (p *Parser) parseAnyStatement(dst *Statement) error {
 		*p.out = SelectStmt{}
 		return p.parseStatement()
 	case p.atKeyword(kwExplain):
-		p.advance()
-		analyze := p.atKeyword(kwAnalyze)
-		if analyze {
-			p.advance()
-		}
-		if tokenTextEqual(p.tok, "MERGE") {
-			dst.Explain, dst.Analyze = true, analyze
-			return p.parseMerge(dst)
-		}
-		if !p.atKeyword(kwSelect) && !p.atKeyword(kwWith) &&
-			!p.atKeyword(kwValues) && !p.atKeyword(kwTable) &&
-			p.tok.kind != tokLParen {
-			return p.errHere("EXPLAIN accepts SELECT, VALUES, TABLE, WITH query expressions, parenthesized query expressions, MERGE, or their ANALYZE forms only")
-		}
-		dst.Kind, dst.Explain, dst.Analyze, dst.Select = KindSelect, true, analyze, &p.sel
-		p.out = &p.sel
-		*p.out = SelectStmt{}
-		return p.parseStatement()
+		return p.parseExplain(dst)
 	case tokenTextEqual(p.tok, "CALL"):
 		return p.parseCall(dst)
 	case p.atKeyword(kwInsert):
@@ -325,6 +308,255 @@ func (p *Parser) parseAnyStatement(dst *Statement) error {
 	p.out = &p.sel
 	*p.out = SelectStmt{}
 	return p.parseStatement()
+}
+
+// --- EXPLAIN -----------------------------------------------------------------
+
+func (p *Parser) parseExplain(dst *Statement) error {
+	p.advance() // EXPLAIN
+	var opts ExplainOptions
+	if p.startsExplainOptionList() {
+		var err error
+		opts, err = p.parseExplainOptions()
+		if err != nil {
+			return err
+		}
+	} else {
+		if p.atKeyword(kwAnalyze) || tokenTextEqual(p.tok, "ANALYSE") {
+			opts.Analyze = true
+			p.advance()
+		}
+		if tokenTextEqual(p.tok, "VERBOSE") {
+			opts.Verbose = true
+			p.advance()
+		}
+	}
+	if !opts.HasCosts {
+		opts.Costs = true
+	}
+	if !opts.HasTiming {
+		opts.Timing = opts.Analyze
+	}
+	if !opts.HasSummary {
+		opts.Summary = opts.Analyze
+	}
+	if tokenTextEqual(p.tok, "MERGE") {
+		dst.Explain, dst.Analyze, dst.ExplainOptions = true, opts.Analyze, opts
+		return p.parseMerge(dst)
+	}
+	if !p.atKeyword(kwSelect) && !p.atKeyword(kwWith) &&
+		!p.atKeyword(kwValues) && !p.atKeyword(kwTable) &&
+		p.tok.kind != tokLParen {
+		return p.errHere("EXPLAIN accepts SELECT, VALUES, TABLE, WITH query expressions, parenthesized query expressions, MERGE, or their ANALYZE forms only")
+	}
+	dst.Kind, dst.Explain, dst.Analyze, dst.ExplainOptions, dst.Select = KindSelect, true, opts.Analyze, opts, &p.sel
+	p.out = &p.sel
+	*p.out = SelectStmt{}
+	return p.parseStatement()
+}
+
+// startsExplainOptionList reports whether the current '(' begins a
+// parenthesized EXPLAIN option list rather than a parenthesized query
+// expression such as EXPLAIN (SELECT ... UNION SELECT ...).
+func (p *Parser) startsExplainOptionList() bool {
+	if p.tok.kind != tokLParen {
+		return false
+	}
+	peek := p.lx
+	next := peek.next()
+	if peek.cancelErr != nil {
+		p.lx.cancelErr = peek.cancelErr
+	}
+	if next.kind == tokLParen {
+		return false
+	}
+	if next.kind == tokIdent && (next.kw == kwSelect || next.kw == kwWith || next.kw == kwValues || next.kw == kwTable) {
+		return false
+	}
+	return true
+}
+
+func (p *Parser) parseExplainOptions() (ExplainOptions, error) {
+	p.advance() // '('
+	if p.tok.kind == tokRParen {
+		return ExplainOptions{}, p.errHere("EXPLAIN option list cannot be empty")
+	}
+
+	const (
+		optAnalyze uint16 = 1 << iota
+		optVerbose
+		optCosts
+		optSettings
+		optBuffers
+		optWAL
+		optTiming
+		optSummary
+		optFormat
+	)
+
+	var (
+		opts      ExplainOptions
+		seen      uint16
+		timingPos int
+		walPos    int
+	)
+	for {
+		if p.tok.kind != tokIdent {
+			return ExplainOptions{}, p.errHere("expected EXPLAIN option name")
+		}
+		optName := p.tok.text
+		optPos := p.tok.pos
+		p.advance()
+
+		var bit uint16
+		switch {
+		case equalFoldASCII(optName, "ANALYZE"), equalFoldASCII(optName, "ANALYSE"):
+			bit = optAnalyze
+		case equalFoldASCII(optName, "VERBOSE"):
+			bit = optVerbose
+		case equalFoldASCII(optName, "COSTS"):
+			bit = optCosts
+		case equalFoldASCII(optName, "SETTINGS"):
+			bit = optSettings
+		case equalFoldASCII(optName, "BUFFERS"):
+			bit = optBuffers
+		case equalFoldASCII(optName, "WAL"):
+			bit = optWAL
+		case equalFoldASCII(optName, "TIMING"):
+			bit = optTiming
+		case equalFoldASCII(optName, "SUMMARY"):
+			bit = optSummary
+		case equalFoldASCII(optName, "FORMAT"):
+			bit = optFormat
+		default:
+			return ExplainOptions{}, p.errfAt(optPos, "unrecognized EXPLAIN option %q", optName)
+		}
+		if seen&bit != 0 {
+			return ExplainOptions{}, p.errfAt(optPos, "conflicting or redundant EXPLAIN option %q", optName)
+		}
+		seen |= bit
+
+		if bit == optFormat {
+			format, err := p.parseExplainOptionFormat(optPos)
+			if err != nil {
+				return ExplainOptions{}, err
+			}
+			opts.Format = format
+		} else {
+			val, err := p.parseExplainOptionBool(optName)
+			if err != nil {
+				return ExplainOptions{}, err
+			}
+			switch bit {
+			case optAnalyze:
+				opts.Analyze = val
+			case optVerbose:
+				opts.Verbose = val
+			case optCosts:
+				opts.Costs = val
+				opts.HasCosts = true
+			case optSettings:
+				opts.Settings = val
+			case optBuffers:
+				opts.Buffers = val
+			case optWAL:
+				opts.WAL = val
+				walPos = optPos
+			case optTiming:
+				opts.Timing = val
+				opts.HasTiming = true
+				timingPos = optPos
+			case optSummary:
+				opts.Summary = val
+				opts.HasSummary = true
+			}
+		}
+
+		if p.tok.kind == tokComma {
+			p.advance()
+			continue
+		}
+		if p.tok.kind == tokRParen {
+			p.advance()
+			break
+		}
+		return ExplainOptions{}, p.errHere("expected ',' or ')' in EXPLAIN option list")
+	}
+
+	if opts.Timing && !opts.Analyze {
+		return ExplainOptions{}, p.errfAt(timingPos, "EXPLAIN option TIMING requires ANALYZE")
+	}
+	if opts.WAL && !opts.Analyze {
+		return ExplainOptions{}, p.errfAt(walPos, "EXPLAIN option WAL requires ANALYZE")
+	}
+	return opts, nil
+}
+
+func (p *Parser) parseExplainOptionBool(optName string) (bool, error) {
+	if p.tok.kind == tokComma || p.tok.kind == tokRParen {
+		return true, nil
+	}
+	var val bool
+	switch p.tok.kind {
+	case tokIdent:
+		switch {
+		case equalFoldASCII(p.tok.text, "TRUE"), equalFoldASCII(p.tok.text, "ON"):
+			val = true
+		case equalFoldASCII(p.tok.text, "FALSE"), equalFoldASCII(p.tok.text, "OFF"):
+			val = false
+		default:
+			return false, p.errfHere("invalid value %q for EXPLAIN option %s (expected TRUE, FALSE, ON, OFF, 1, or 0)", p.tok.text, optName)
+		}
+	case tokNumber:
+		switch p.tok.text {
+		case "1":
+			val = true
+		case "0":
+			val = false
+		default:
+			return false, p.errfHere("invalid value %q for EXPLAIN option %s (expected TRUE, FALSE, ON, OFF, 1, or 0)", p.tok.text, optName)
+		}
+	case tokString:
+		if p.tok.esc {
+			return false, p.errfHere("invalid value %q for EXPLAIN option %s (expected TRUE, FALSE, ON, OFF, 1, or 0)", p.tok.text, optName)
+		}
+		switch {
+		case equalFoldASCII(p.tok.text, "TRUE"), equalFoldASCII(p.tok.text, "ON"), p.tok.text == "1":
+			val = true
+		case equalFoldASCII(p.tok.text, "FALSE"), equalFoldASCII(p.tok.text, "OFF"), p.tok.text == "0":
+			val = false
+		default:
+			return false, p.errfHere("invalid value %q for EXPLAIN option %s (expected TRUE, FALSE, ON, OFF, 1, or 0)", p.tok.text, optName)
+		}
+	default:
+		return false, p.errfHere("expected boolean value (TRUE, FALSE, ON, OFF, 1, or 0) for EXPLAIN option %s", optName)
+	}
+	p.advance()
+	return val, nil
+}
+
+func (p *Parser) parseExplainOptionFormat(optPos int) (ExplainFormat, error) {
+	if p.tok.kind == tokComma || p.tok.kind == tokRParen {
+		return ExplainFormatText, p.errfAt(optPos, "EXPLAIN option FORMAT requires a value (TEXT, JSON, YAML, or XML)")
+	}
+	if p.tok.kind != tokIdent && (p.tok.kind != tokString || p.tok.esc) {
+		return ExplainFormatText, p.errHere("invalid EXPLAIN FORMAT value (expected TEXT, JSON, YAML, or XML)")
+	}
+	var format ExplainFormat
+	switch {
+	case equalFoldASCII(p.tok.text, "TEXT"):
+		format = ExplainFormatText
+	case equalFoldASCII(p.tok.text, "JSON"):
+		format = ExplainFormatJSON
+	case equalFoldASCII(p.tok.text, "YAML"):
+		format = ExplainFormatYAML
+	case equalFoldASCII(p.tok.text, "XML"):
+		format = ExplainFormatXML
+	default:
+		return ExplainFormatText, p.errfHere("unrecognized EXPLAIN FORMAT %q (expected TEXT, JSON, YAML, or XML)", p.tok.text)
+	}
+	p.advance()
+	return format, nil
 }
 
 // --- SAVEPOINT control -------------------------------------------------------
