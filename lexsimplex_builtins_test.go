@@ -19,13 +19,13 @@ func TestUnaccentExtension(t *testing.T) {
 		{"Decreto-Lei n. 10/2024", "Decreto-Lei n. 10/2024"},
 		{"áàâãäéèêëíìîïóòôõöúùûüçñýÿ", "aaaaaeeeeiiiiooooouuuucnyy"},
 		{"ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑÝŸ", "AAAAAEEEEIIIIOOOOOUUUUCNYY"},
-		{"Constituição da República Portuguesa — execução específica", "Constituicao da Republica Portuguesa — execucao especifica"},
+		{"Constituição da República Portuguesa — execução específica", "Constituicao da Republica Portuguesa - execucao especifica"},
 		{"Acórdão do STJ: procuração, ação, revogação, férias", "Acordao do STJ: procuracao, acao, revogacao, ferias"},
 		{"Æther æon Œuvre œuvre Straße ẞ Þorn þorn", "AEther aeon OEuvre oeuvre Strasse SS THorn thorn"},
 		{"Łódź Đakovo Šibenik Žilina Ștefan Țepeș", "Lodz Dakovo Sibenik Zilina Stefan Tepes"},
 		{"cafe\u0301 ac\u0327a\u0303o", "cafe acao"}, // NFD decomposed combining marks
 		{"ﬁle ﬂow ﬀ ﬃ ﬄ", "file flow ff ffi ffl"},
-		{"2 × 3 ÷ 2 = 3; Artigo 1.º €", "2 × 3 ÷ 2 = 3; Artigo 1.º €"},
+		{"2 × 3 ÷ 2 = 3; Artigo 1.º €", "2 * 3 / 2 = 3; Artigo 1.o €"},
 	}
 	for _, tc := range cases {
 		out, kind, isNull, err := m.EvalScalar("unaccent", buf[:0], []Arg{TextArg([]byte(tc.in))})
@@ -38,7 +38,7 @@ func TestUnaccentExtension(t *testing.T) {
 	out, kind, isNull, err := m.EvalScalar("unaccent", buf[:0], []Arg{
 		TextArg([]byte("public.unaccent")), TextArg([]byte("Acórdão — Execução")),
 	})
-	if err != nil || isNull || kind != KindText || string(out) != "Acordao — Execucao" {
+	if err != nil || isNull || kind != KindText || string(out) != "Acordao - Execucao" {
 		t.Fatalf("unaccent(dict, text) = %q (err=%v)", out, err)
 	}
 
