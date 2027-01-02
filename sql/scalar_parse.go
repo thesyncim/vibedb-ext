@@ -144,7 +144,8 @@ func (p *Parser) atBooleanTruthTerminator() bool {
 
 func (p *Parser) booleanContinues() bool {
 	switch p.tok.kind {
-	case tokEq, tokNe, tokLt, tokLe, tokGt, tokGe, tokContains, tokOverlaps, tokTSMatch, tokParam, tokJSONAnyKey, tokJSONAllKeys,
+	case tokEq, tokNe, tokLt, tokLe, tokGt, tokGe, tokContains, tokContainedBy, tokOverlaps,
+		tokRangeNotExtendRight, tokRangeNotExtendLeft, tokRangeAdjacent, tokTSMatch, tokParam, tokJSONAnyKey, tokJSONAllKeys,
 		tokRegexMatch, tokRegexIMatch, tokRegexNotMatch, tokRegexNotIMatch:
 		return true
 	case tokIdent:

@@ -7,7 +7,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	ext "github.com/thesyncim/vibedb-ext"
 	"github.com/thesyncim/vibedb-ext/qcell"
+	sqlast "github.com/thesyncim/vibedb-ext/sql"
 	"github.com/thesyncim/vibeexpr/sqldecimal"
 	"github.com/thesyncim/vibejson"
 	"github.com/thesyncim/vibejson/document"
@@ -309,9 +311,14 @@ func (s *State) evalScalarOverlaps(left, right ScalarValue) (ScalarValue, error)
 	if left.isNull() || right.isNull() {
 		return nullScalarValue(), nil
 	}
-	if left.Value.Kind == KindString && right.Value.Kind == KindString && s.Host != nil {
-		if ok, handled := s.Host.EvalDateRangeOverlaps(left.Value.SVal, right.Value.SVal); handled {
-			return ScalarValue{Value: Scalar{Kind: KindBool, BVal: ok}}, nil
+	if left.Value.Kind == KindString && right.Value.Kind == KindString {
+		if s.Host != nil {
+			if ok, handled := s.Host.EvalDateRangeOverlaps(left.Value.SVal, right.Value.SVal); handled {
+				return ScalarValue{Value: Scalar{Kind: KindBool, BVal: ok}}, nil
+			}
+		}
+		if v, handled := tryEvalDateRangeBool(sqlast.ScalarOverlaps, left.Value.SVal, right.Value.SVal); handled {
+			return v, nil
 		}
 	}
 	lRaw := left.Value.Raw
@@ -377,6 +384,11 @@ func (s *State) evalScalarContains(left, right ScalarValue, arena *[]byte) (Scal
 	if left.isNull() || right.isNull() {
 		return nullScalarValue(), nil
 	}
+	if left.Value.Kind == KindString && right.Value.Kind == KindString {
+		if v, handled := tryEvalDateRangeBool(sqlast.ScalarContains, left.Value.SVal, right.Value.SVal); handled {
+			return v, nil
+		}
+	}
 	lRaw := rawJSONBytesForContains(left, arena)
 	rRaw := rawJSONBytesForContains(right, arena)
 	if len(lRaw) == 0 || len(rRaw) == 0 {
@@ -393,6 +405,149 @@ func (s *State) evalScalarContains(left, right ScalarValue, arena *[]byte) (Scal
 		return ScalarValue{}, fmt.Errorf("%w: @> requires daterange, JSONB, or array operands", ErrScalarType)
 	}
 	return ScalarValue{Value: Scalar{Kind: KindBool, BVal: haystack.Root().Contains(needle.Root())}}, nil
+}
+
+func (s *State) evalScalarContainedBy(left, right ScalarValue, arena *[]byte) (ScalarValue, error) {
+	if left.isNull() || right.isNull() {
+		return nullScalarValue(), nil
+	}
+	if left.Value.Kind == KindString && right.Value.Kind == KindString {
+		if v, handled := tryEvalDateRangeBool(sqlast.ScalarContainedBy, left.Value.SVal, right.Value.SVal); handled {
+			return v, nil
+		}
+	}
+	return s.evalScalarContains(right, left, arena)
+}
+
+func looksLikeDateRange(s string) bool {
+	if s == "empty" {
+		return true
+	}
+	if len(s) < 3 {
+		return false
+	}
+	first, last := s[0], s[len(s)-1]
+	if (first != '[' && first != '(') || (last != ']' && last != ')') {
+		return false
+	}
+	for i := 1; i < len(s)-1; i++ {
+		if s[i] == ',' {
+			return true
+		}
+	}
+	return false
+}
+
+func tryEvalDateRangeBool(op sqlast.ScalarOp, left, right string) (ScalarValue, bool) {
+	var ok bool
+	switch op {
+	case sqlast.ScalarContains:
+		if !looksLikeDateRange(left) {
+			return ScalarValue{}, false
+		}
+		a, err := ext.ParseDateRange(byteview.Bytes(left))
+		if err != nil {
+			return ScalarValue{}, false
+		}
+		if b, err := ext.ParseDateRange(byteview.Bytes(right)); err == nil {
+			ok = a.ContainsRange(b)
+		} else if d, err := ext.ParseISODate(byteview.Bytes(right)); err == nil {
+			ok = a.ContainsDate(d)
+		} else {
+			return ScalarValue{}, false
+		}
+	case sqlast.ScalarContainedBy:
+		if !looksLikeDateRange(right) {
+			return ScalarValue{}, false
+		}
+		b, err := ext.ParseDateRange(byteview.Bytes(right))
+		if err != nil {
+			return ScalarValue{}, false
+		}
+		if a, err := ext.ParseDateRange(byteview.Bytes(left)); err == nil {
+			ok = a.ContainedBy(b)
+		} else if d, err := ext.ParseISODate(byteview.Bytes(left)); err == nil {
+			ok = b.ContainsDate(d)
+		} else {
+			return ScalarValue{}, false
+		}
+	default:
+		if !looksLikeDateRange(left) || !looksLikeDateRange(right) {
+			return ScalarValue{}, false
+		}
+		a, err := ext.ParseDateRange(byteview.Bytes(left))
+		if err != nil {
+			return ScalarValue{}, false
+		}
+		b, err := ext.ParseDateRange(byteview.Bytes(right))
+		if err != nil {
+			return ScalarValue{}, false
+		}
+		switch op {
+		case sqlast.ScalarOverlaps:
+			ok = a.Overlaps(b)
+		case sqlast.ScalarShiftLeft:
+			ok = a.StrictlyLeft(b)
+		case sqlast.ScalarShiftRight:
+			ok = a.StrictlyRight(b)
+		case sqlast.ScalarRangeNotExtendRight:
+			ok = a.NotExtendRight(b)
+		case sqlast.ScalarRangeNotExtendLeft:
+			ok = a.NotExtendLeft(b)
+		case sqlast.ScalarRangeAdjacent:
+			ok = a.Adjacent(b)
+		default:
+			return ScalarValue{}, false
+		}
+	}
+	return ScalarValue{Value: Scalar{Kind: KindBool, BVal: ok}}, true
+}
+
+func tryEvalDateRangeArith(op sqlast.ScalarOp, left, right string, arena *[]byte) (ScalarValue, bool, error) {
+	if !looksLikeDateRange(left) || !looksLikeDateRange(right) {
+		return ScalarValue{}, false, nil
+	}
+	a, err := ext.ParseDateRange(byteview.Bytes(left))
+	if err != nil {
+		return ScalarValue{}, false, nil
+	}
+	b, err := ext.ParseDateRange(byteview.Bytes(right))
+	if err != nil {
+		return ScalarValue{}, false, nil
+	}
+	var res ext.DateRange
+	switch op {
+	case sqlast.ScalarAdd:
+		res, err = a.Union(b)
+		if err != nil {
+			return ScalarValue{}, true, err
+		}
+	case sqlast.ScalarMultiply:
+		res = a.Intersect(b)
+	case sqlast.ScalarSubtract:
+		res, err = a.Diff(b)
+		if err != nil {
+			return ScalarValue{}, true, err
+		}
+	default:
+		return ScalarValue{}, false, nil
+	}
+	start := len(*arena)
+	*arena = res.AppendCanonical(*arena)
+	return arenaStringValue(arena, start), true, nil
+}
+
+func pgByteaHexLen(s string) (int, bool) {
+	if len(s) < 2 || s[0] != '\\' || (s[1] != 'x' && s[1] != 'X') || (len(s)-2)%2 != 0 {
+		return 0, false
+	}
+	for i := 2; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return 0, false
+		}
+	}
+	return (len(s) - 2) / 2, true
 }
 
 var errStopEach = fmt.Errorf("stop")

@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"strconv"
 
+	ext "github.com/thesyncim/vibedb-ext"
 	sqlast "github.com/thesyncim/vibedb-ext/sql"
 	"github.com/thesyncim/vibejson"
 	"github.com/thesyncim/vibejson/x/byteview"
@@ -27,7 +28,8 @@ func (r *State) builtinScalarFuncValueType(name string) ValueType {
 		"array_length", "array_lower", "array_ndims", "array_upper", "cardinality", "regexp_count",
 		"graph_cost", "graph_distance", "graph_node_count", "nextval", "currval", "setval", "lastval":
 		return TypeNumber
-	case "graph_reachable", "starts_with", "regexp_like", "pg_table_is_visible", "pg_input_is_valid":
+	case "graph_reachable", "starts_with", "regexp_like", "pg_table_is_visible", "pg_input_is_valid",
+		"lower_inc", "upper_inc":
 		return TypeBool
 	case "graph_edges", "graph_path", "json_build_object", "jsonb_build_object", "json_build_array", "jsonb_build_array",
 		"to_json", "to_jsonb", "json_extract_path", "jsonb_extract_path",
@@ -170,6 +172,19 @@ func (r *State) evalFunc(
 			return ScalarValue{}, err
 		}
 		return ScalarValue{Value: arenaIntScalar(arena, int64(runeCountFast(s)))}, nil
+	case "lower_inc", "upper_inc":
+		s, err := r.requireOneString(name, argIdx)
+		if err != nil {
+			return ScalarValue{}, err
+		}
+		dr, err := ext.ParseDateRange(byteview.Bytes(s))
+		if err != nil {
+			return ScalarValue{}, err
+		}
+		if name == "upper_inc" {
+			return ScalarValue{Value: Scalar{Kind: KindBool, BVal: dr.UpperInc()}}, nil
+		}
+		return ScalarValue{Value: Scalar{Kind: KindBool, BVal: dr.LowerInc()}}, nil
 	case "octet_length":
 		s, err := r.requireOneString(name, argIdx)
 		if err != nil {
@@ -179,6 +194,10 @@ func (r *State) evalFunc(
 		if n := int(r.Nodes[argIdx[0]].TypeMod); n > 0 {
 			if rc := runeCountFast(s); rc < n {
 				byteLen += n - rc
+			}
+		} else if r.Nodes[argIdx[0]].SQLType == sqlast.SQLTypeBytea {
+			if decoded, ok := pgByteaHexLen(s); ok {
+				byteLen = decoded
 			}
 		}
 		return ScalarValue{Value: arenaIntScalar(arena, int64(byteLen))}, nil

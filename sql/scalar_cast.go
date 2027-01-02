@@ -30,6 +30,7 @@ var scalarTypeSpecs = [...]scalarTypeSpec{
 	{"time", ScalarCastText, ScalarCastHintTime, true, true, true, false},
 	{"timetz", ScalarCastText, ScalarCastHintTimeTZ, true, true, true, false},
 	{"daterange", ScalarCastText, ScalarCastHintOther, true, false, false, false},
+	{"bytea", ScalarCastText, ScalarCastHintBytea, true, false, false, false},
 	{"tsvector", ScalarCastText, ScalarCastHintOther, true, false, false, false},
 	{"tsquery", ScalarCastText, ScalarCastHintOther, true, false, false, false},
 	{"interval", ScalarCastText, ScalarCastHintInterval, true, true, true, false},
