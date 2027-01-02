@@ -33,7 +33,13 @@ func (p *printer) scalar(e *ScalarExpr, precedence int) {
 			op = "~"
 		}
 		p.word(op)
-		p.scalar(e.Left, 4)
+		if e.Left != nil && (e.Op == ScalarNegative || e.Op == ScalarPositive) &&
+			e.Left.Kind == ScalarLiteral && e.Left.Value.Kind == OperandNumber &&
+			len(e.Left.Value.Text) > 0 && e.Left.Value.Text[0] == '-' {
+			p.group(e.Left)
+		} else {
+			p.scalar(e.Left, 4)
+		}
 	case ScalarBinary:
 		p.binary(e)
 	case ScalarAggregate:

@@ -230,14 +230,70 @@ func (k Kind) IsQuery() bool { return k == KindSelect }
 // DocumentColumn is how a statement names the whole stored document.
 const DocumentColumn = "$doc"
 
+// ExplainFormat names the output encoding requested by EXPLAIN (FORMAT ...).
+type ExplainFormat uint8
+
+const (
+	// ExplainFormatText is the default human-readable plan format.
+	ExplainFormatText ExplainFormat = iota
+	// ExplainFormatJSON emits the plan as JSON.
+	ExplainFormatJSON
+	// ExplainFormatYAML emits the plan as YAML.
+	ExplainFormatYAML
+	// ExplainFormatXML emits the plan as XML.
+	ExplainFormatXML
+)
+
+// String returns the uppercase PostgreSQL format name.
+func (f ExplainFormat) String() string {
+	switch f {
+	case ExplainFormatJSON:
+		return "JSON"
+	case ExplainFormatYAML:
+		return "YAML"
+	case ExplainFormatXML:
+		return "XML"
+	default:
+		return "TEXT"
+	}
+}
+
+// ExplainOptions carries the resolved PostgreSQL 18 EXPLAIN options for a
+// statement. It is the zero value for non-EXPLAIN statements.
+//
+// For parsed EXPLAIN statements, defaults follow PostgreSQL rules:
+//   - Costs defaults to true when omitted.
+//   - Timing defaults to Analyze when omitted.
+//   - Summary defaults to Analyze when omitted.
+//   - Format defaults to ExplainFormatText when omitted.
+//
+// HasCosts, HasTiming, and HasSummary report whether the corresponding option
+// was explicitly supplied in an option list.
+type ExplainOptions struct {
+	Analyze    bool
+	Verbose    bool
+	Costs      bool
+	Settings   bool
+	Buffers    bool
+	WAL        bool
+	Timing     bool
+	Summary    bool
+	Format     ExplainFormat
+	HasCosts   bool
+	HasTiming  bool
+	HasSummary bool
+}
+
 // A Statement is one parsed statement of any kind.
 type Statement struct {
 	Kind Kind
-	// Explain marks a SELECT whose caller requested plan output instead of the
-	// target rows. Analyze additionally asks the driver to execute that target
-	// and attach measured runtime work to the plan.
-	Explain bool
-	Analyze bool
+	// Explain marks a statement whose caller requested plan output instead of
+	// the target rows. Analyze additionally asks the driver to execute that
+	// target and attach measured runtime work to the plan. ExplainOptions
+	// carries the resolved PostgreSQL EXPLAIN option set.
+	Explain        bool
+	Analyze        bool
+	ExplainOptions ExplainOptions
 	// ClockBound marks a tree in which [BindStatementTypes] resolved a date or
 	// time literal such as 'today' against its clock. As in PostgreSQL the
 	// value is fixed for the prepared statement, so no plan cache may share

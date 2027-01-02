@@ -578,7 +578,7 @@ func allUnnestArgsLiteralArrays(args []*ScalarExpr) bool {
 					return false
 				}
 			case ScalarUnary:
-				if el.Op != ScalarNegative || el.Left == nil || el.Left.Kind != ScalarLiteral ||
+				if (el.Op != ScalarNegative && el.Op != ScalarPositive) || el.Left == nil || el.Left.Kind != ScalarLiteral ||
 					(el.Left.Value.Kind != OperandNumber && el.Left.Value.Kind != OperandParam) {
 					return false
 				}
