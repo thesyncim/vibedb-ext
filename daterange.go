@@ -88,22 +88,25 @@ func trimASCIISpace(b []byte) []byte {
 }
 
 func parse2Digits(b []byte) (int, bool) {
-	if len(b) < 2 || b[0] < '0' || b[0] > '9' || b[1] < '0' || b[1] > '9' {
+	if len(b) < 2 {
 		return 0, false
 	}
-	return int(b[0]-'0')*10 + int(b[1]-'0'), true
+	d0, d1 := b[0]-'0', b[1]-'0'
+	if d0 > 9 || d1 > 9 {
+		return 0, false
+	}
+	return int(d0)*10 + int(d1), true
 }
 
 func parse4Digits(b []byte) (int, bool) {
-	hi, ok1 := parse2Digits(b)
-	if !ok1 {
+	if len(b) < 4 {
 		return 0, false
 	}
-	lo, ok2 := parse2Digits(b[2:])
-	if !ok2 {
+	d0, d1, d2, d3 := b[0]-'0', b[1]-'0', b[2]-'0', b[3]-'0'
+	if d0 > 9 || d1 > 9 || d2 > 9 || d3 > 9 {
 		return 0, false
 	}
-	return hi*100 + lo, true
+	return int(d0)*1000 + int(d1)*100 + int(d2)*10 + int(d3), true
 }
 
 // ParseISODate parses a strict ISO-8601 date YYYY-MM-DD (ignoring surrounding
@@ -321,6 +324,180 @@ func (r DateRange) ContainsRange(other DateRange) bool {
 	return true
 }
 
+// LowerInc reports whether r has an inclusive lower bound (PostgreSQL lower_inc).
+// Canonical discrete dateranges always have inclusive finite lower bounds.
+func (r DateRange) LowerInc() bool {
+	return !r.Empty && !r.LowerInf
+}
+
+// UpperInc reports whether r has an inclusive upper bound (PostgreSQL upper_inc).
+// Canonical discrete dateranges always have exclusive upper bounds.
+func (r DateRange) UpperInc() bool {
+	return false
+}
+
+// ContainedBy reports whether r is contained by other (r <@ other).
+func (r DateRange) ContainedBy(other DateRange) bool {
+	return other.ContainsRange(r)
+}
+
+// StrictlyLeft reports whether every date in r is strictly less than every date in other (r << other).
+func (r DateRange) StrictlyLeft(other DateRange) bool {
+	if r.Empty || other.Empty || r.UpperInf || other.LowerInf {
+		return false
+	}
+	return r.Upper <= other.Lower
+}
+
+// StrictlyRight reports whether every date in r is strictly greater than every date in other (r >> other).
+func (r DateRange) StrictlyRight(other DateRange) bool {
+	return other.StrictlyLeft(r)
+}
+
+// NotExtendRight reports whether r does not extend to the right of other (r &< other).
+func (r DateRange) NotExtendRight(other DateRange) bool {
+	if r.Empty || other.Empty {
+		return false
+	}
+	if other.UpperInf {
+		return true
+	}
+	if r.UpperInf {
+		return false
+	}
+	return r.Upper <= other.Upper
+}
+
+// NotExtendLeft reports whether r does not extend to the left of other (r &> other).
+func (r DateRange) NotExtendLeft(other DateRange) bool {
+	if r.Empty || other.Empty {
+		return false
+	}
+	if other.LowerInf {
+		return true
+	}
+	if r.LowerInf {
+		return false
+	}
+	return r.Lower >= other.Lower
+}
+
+// Adjacent reports whether r and other are adjacent (r -|- other).
+func (r DateRange) Adjacent(other DateRange) bool {
+	if r.Empty || other.Empty {
+		return false
+	}
+	if !r.UpperInf && !other.LowerInf && r.Upper == other.Lower {
+		return true
+	}
+	if !other.UpperInf && !r.LowerInf && other.Upper == r.Lower {
+		return true
+	}
+	return false
+}
+
+// Union computes r + other. Returns SQLSTATE 22000 when the union is not contiguous.
+func (r DateRange) Union(other DateRange) (DateRange, error) {
+	if r.Empty {
+		return other, nil
+	}
+	if other.Empty {
+		return r, nil
+	}
+	if !r.Overlaps(other) && !r.Adjacent(other) {
+		return DateRange{}, &Error{
+			Code:    SQLStateDataException,
+			Message: "result of range union would not be contiguous",
+			Err:     ErrInvalidArgument,
+		}
+	}
+	out := DateRange{
+		LowerInf: r.LowerInf || other.LowerInf,
+		UpperInf: r.UpperInf || other.UpperInf,
+	}
+	if !out.LowerInf {
+		out.Lower = r.Lower
+		if other.Lower < out.Lower {
+			out.Lower = other.Lower
+		}
+	}
+	if !out.UpperInf {
+		out.Upper = r.Upper
+		if other.Upper > out.Upper {
+			out.Upper = other.Upper
+		}
+	}
+	return out, nil
+}
+
+// Intersect computes r * other.
+func (r DateRange) Intersect(other DateRange) DateRange {
+	if r.Empty || other.Empty {
+		return DateRange{Empty: true}
+	}
+	out := DateRange{
+		LowerInf: r.LowerInf && other.LowerInf,
+		UpperInf: r.UpperInf && other.UpperInf,
+	}
+	switch {
+	case r.LowerInf && !other.LowerInf:
+		out.Lower = other.Lower
+	case !r.LowerInf && other.LowerInf:
+		out.Lower = r.Lower
+	case !r.LowerInf && !other.LowerInf:
+		out.Lower = r.Lower
+		if other.Lower > out.Lower {
+			out.Lower = other.Lower
+		}
+	}
+	switch {
+	case r.UpperInf && !other.UpperInf:
+		out.Upper = other.Upper
+	case !r.UpperInf && other.UpperInf:
+		out.Upper = r.Upper
+	case !r.UpperInf && !other.UpperInf:
+		out.Upper = r.Upper
+		if other.Upper < out.Upper {
+			out.Upper = other.Upper
+		}
+	}
+	if !out.LowerInf && !out.UpperInf && out.Lower >= out.Upper {
+		return DateRange{Empty: true}
+	}
+	return out
+}
+
+// Diff computes r - other. Returns SQLSTATE 22000 when the difference is not contiguous.
+func (r DateRange) Diff(other DateRange) (DateRange, error) {
+	if r.Empty || other.Empty || !r.Overlaps(other) {
+		return r, nil
+	}
+	coversLower := other.LowerInf || (!r.LowerInf && other.Lower <= r.Lower)
+	coversUpper := other.UpperInf || (!r.UpperInf && other.Upper >= r.Upper)
+	if coversLower && coversUpper {
+		return DateRange{Empty: true}, nil
+	}
+	if !coversLower && !coversUpper {
+		return DateRange{}, &Error{
+			Code:    SQLStateDataException,
+			Message: "result of range difference would not be contiguous",
+			Err:     ErrInvalidArgument,
+		}
+	}
+	if coversLower {
+		return DateRange{
+			Lower:    other.Upper,
+			Upper:    r.Upper,
+			UpperInf: r.UpperInf,
+		}, nil
+	}
+	return DateRange{
+		Lower:    r.Lower,
+		LowerInf: r.LowerInf,
+		Upper:    other.Lower,
+	}, nil
+}
+
 func evalDateRangeCtor(dst []byte, args []Arg) ([]byte, Kind, bool, error) {
 	if len(args) < 2 || len(args) > 3 {
 		return dst, KindNull, false, errInvalidArg("daterange expects 2 or 3 arguments")
@@ -478,6 +655,66 @@ func evalDateRangeContainsRange(dst []byte, args []Arg) ([]byte, Kind, bool, err
 		return dst, KindNull, false, err
 	}
 	return AppendBool(dst, r1.ContainsRange(r2)), KindBool, false, nil
+}
+
+func evalDateRangeLowerInc(dst []byte, args []Arg) ([]byte, Kind, bool, error) {
+	if len(args) != 1 || args[0].Kind != KindText {
+		return dst, KindNull, false, errInvalidArg("lower_inc expects 1 daterange text argument")
+	}
+	r, err := ParseDateRange(args[0].Bytes)
+	if err != nil {
+		return dst, KindNull, false, err
+	}
+	return AppendBool(dst, r.LowerInc()), KindBool, false, nil
+}
+
+func evalDateRangeUpperInc(dst []byte, args []Arg) ([]byte, Kind, bool, error) {
+	if len(args) != 1 || args[0].Kind != KindText {
+		return dst, KindNull, false, errInvalidArg("upper_inc expects 1 daterange text argument")
+	}
+	r, err := ParseDateRange(args[0].Bytes)
+	if err != nil {
+		return dst, KindNull, false, err
+	}
+	return AppendBool(dst, r.UpperInc()), KindBool, false, nil
+}
+
+func evalDateRangeBinaryBool(name string, op func(a, b DateRange) bool) ScalarFuncFunc {
+	return func(dst []byte, args []Arg) ([]byte, Kind, bool, error) {
+		if len(args) != 2 || args[0].Kind != KindText || args[1].Kind != KindText {
+			return dst, KindNull, false, errInvalidArg(name + " expects 2 daterange text arguments")
+		}
+		r1, err := ParseDateRange(args[0].Bytes)
+		if err != nil {
+			return dst, KindNull, false, err
+		}
+		r2, err := ParseDateRange(args[1].Bytes)
+		if err != nil {
+			return dst, KindNull, false, err
+		}
+		return AppendBool(dst, op(r1, r2)), KindBool, false, nil
+	}
+}
+
+func evalDateRangeBinaryRange(name string, op func(a, b DateRange) (DateRange, error)) ScalarFuncFunc {
+	return func(dst []byte, args []Arg) ([]byte, Kind, bool, error) {
+		if len(args) != 2 || args[0].Kind != KindText || args[1].Kind != KindText {
+			return dst, KindNull, false, errInvalidArg(name + " expects 2 daterange text arguments")
+		}
+		r1, err := ParseDateRange(args[0].Bytes)
+		if err != nil {
+			return dst, KindNull, false, err
+		}
+		r2, err := ParseDateRange(args[1].Bytes)
+		if err != nil {
+			return dst, KindNull, false, err
+		}
+		out, err := op(r1, r2)
+		if err != nil {
+			return dst, KindNull, false, err
+		}
+		return out.AppendCanonical(dst), KindText, false, nil
+	}
 }
 
 func evalBatchDateRangeContainsDate(rows int, inputs []BatchColumn, out *BatchOutput) error {
@@ -640,6 +877,105 @@ func registerDaterange() {
 				Strict:     true,
 				Volatility: VolatilityImmutable,
 				Func:       ScalarFuncFunc(evalDateRangeContainsRange),
+			},
+			{
+				Name:       "lower_inc",
+				MinArgs:    1,
+				MaxArgs:    1,
+				ReturnKind: KindBool,
+				Strict:     true,
+				Volatility: VolatilityImmutable,
+				Func:       ScalarFuncFunc(evalDateRangeLowerInc),
+			},
+			{
+				Name:       "upper_inc",
+				MinArgs:    1,
+				MaxArgs:    1,
+				ReturnKind: KindBool,
+				Strict:     true,
+				Volatility: VolatilityImmutable,
+				Func:       ScalarFuncFunc(evalDateRangeUpperInc),
+			},
+			{
+				Name:       "daterange_contained_by",
+				MinArgs:    2,
+				MaxArgs:    2,
+				ReturnKind: KindBool,
+				Strict:     true,
+				Volatility: VolatilityImmutable,
+				Func:       evalDateRangeBinaryBool("daterange_contained_by", DateRange.ContainedBy),
+			},
+			{
+				Name:       "daterange_left",
+				MinArgs:    2,
+				MaxArgs:    2,
+				ReturnKind: KindBool,
+				Strict:     true,
+				Volatility: VolatilityImmutable,
+				Func:       evalDateRangeBinaryBool("daterange_left", DateRange.StrictlyLeft),
+			},
+			{
+				Name:       "daterange_right",
+				MinArgs:    2,
+				MaxArgs:    2,
+				ReturnKind: KindBool,
+				Strict:     true,
+				Volatility: VolatilityImmutable,
+				Func:       evalDateRangeBinaryBool("daterange_right", DateRange.StrictlyRight),
+			},
+			{
+				Name:       "daterange_not_extend_right",
+				MinArgs:    2,
+				MaxArgs:    2,
+				ReturnKind: KindBool,
+				Strict:     true,
+				Volatility: VolatilityImmutable,
+				Func:       evalDateRangeBinaryBool("daterange_not_extend_right", DateRange.NotExtendRight),
+			},
+			{
+				Name:       "daterange_not_extend_left",
+				MinArgs:    2,
+				MaxArgs:    2,
+				ReturnKind: KindBool,
+				Strict:     true,
+				Volatility: VolatilityImmutable,
+				Func:       evalDateRangeBinaryBool("daterange_not_extend_left", DateRange.NotExtendLeft),
+			},
+			{
+				Name:       "daterange_adjacent",
+				MinArgs:    2,
+				MaxArgs:    2,
+				ReturnKind: KindBool,
+				Strict:     true,
+				Volatility: VolatilityImmutable,
+				Func:       evalDateRangeBinaryBool("daterange_adjacent", DateRange.Adjacent),
+			},
+			{
+				Name:       "daterange_union",
+				MinArgs:    2,
+				MaxArgs:    2,
+				ReturnKind: KindText,
+				Strict:     true,
+				Volatility: VolatilityImmutable,
+				Func:       evalDateRangeBinaryRange("daterange_union", DateRange.Union),
+			},
+			{
+				Name:       "daterange_intersect",
+				MinArgs:    2,
+				MaxArgs:    2,
+				ReturnKind: KindText,
+				Strict:     true,
+				Volatility: VolatilityImmutable,
+				Func:       evalDateRangeBinaryRange("daterange_intersect", func(a, b DateRange) (DateRange, error) { return a.Intersect(b), nil }),
+			},
+			{
+				Name:       "daterange_diff",
+				MinArgs:    2,
+				MaxArgs:    2,
+				ReturnKind: KindText,
+				Strict:     true,
+				Volatility: VolatilityImmutable,
+				Func:       evalDateRangeBinaryRange("daterange_diff", DateRange.Diff),
 			},
 		},
 		BatchFuncs: []BatchFuncDef{
