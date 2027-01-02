@@ -189,3 +189,70 @@ func TestScalarCastNestingBoundAndParserReuse(t *testing.T) {
 		t.Fatalf("parser reuse retained CAST state: %#v", plain.Columns[0])
 	}
 }
+
+func TestByteaCastAndPgcryptoFuncsAndDateRangeOps(t *testing.T) {
+	queries := []string{
+		`SELECT E'\\xdeadbeef'::bytea`,
+		`SELECT CAST(E'\\x00ff' AS bytea)`,
+		`SELECT E'\\x01'::pg_catalog.bytea`,
+		`SELECT digest(E'\\xdeadbeef'::bytea, 'sha256')`,
+		`SELECT armor(E'\\xdeadbeef'::bytea)`,
+		`SELECT dearmor(armor(E'\\xdeadbeef'::bytea))`,
+		`SELECT lower_inc('[2024-01-01,2024-12-31]'::daterange), upper_inc('[2024-01-01,2024-12-31)'::daterange)`,
+		`SELECT '[2024-01-01,2024-02-01)'::daterange @> '[2024-01-05,2024-01-10)'::daterange`,
+		`SELECT '[2024-01-05,2024-01-10)'::daterange <@ '[2024-01-01,2024-02-01)'::daterange`,
+		`SELECT '[2024-01-01,2024-01-10)'::daterange << '[2024-02-01,2024-02-10)'::daterange`,
+		`SELECT '[2024-02-01,2024-02-10)'::daterange >> '[2024-01-01,2024-01-10)'::daterange`,
+		`SELECT '[2024-01-01,2024-01-10)'::daterange &< '[2024-01-05,2024-02-01)'::daterange`,
+		`SELECT '[2024-01-05,2024-02-01)'::daterange &> '[2024-01-01,2024-01-10)'::daterange`,
+		`SELECT '[2024-01-01,2024-01-10)'::daterange -|- '[2024-01-10,2024-01-20)'::daterange`,
+		`SELECT '[2024-01-01,2024-01-10)'::daterange + '[2024-01-10,2024-01-20)'::daterange`,
+		`SELECT '[2024-01-01,2024-01-15)'::daterange * '[2024-01-10,2024-01-20)'::daterange`,
+		`SELECT '[2024-01-01,2024-01-20)'::daterange - '[2024-01-10,2024-01-20)'::daterange`,
+		`SELECT a <@ b, a &< b, a &> b, a -|- b FROM t`,
+		`SELECT id FROM t WHERE a <@ b AND a &< b AND a &> b AND a -|- b`,
+	}
+	for _, q := range queries {
+		stmt, err := Parse(q)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", q, err)
+		}
+		checkStatementInvariants(t, stmt)
+		printed, err := AppendSelect(nil, stmt)
+		if err != nil {
+			t.Fatalf("AppendSelect(%q): %v", q, err)
+		}
+		if _, err := Parse(string(printed)); err != nil {
+			t.Fatalf("re-parse %q (from %q): %v", printed, q, err)
+		}
+	}
+
+	// Verify CastTypeName and static SQLType for ::bytea.
+	stmt, err := Parse(`SELECT E'\\xdeadbeef'::bytea`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := stmt.Columns[0].Scalar
+	if sc.Kind != ScalarCast || sc.Cast != ScalarCastText || sc.CastHint != ScalarCastHintBytea {
+		t.Fatalf("unexpected bytea cast node: %+v", sc)
+	}
+	if got := sc.CastTypeName(); got != "bytea" {
+		t.Fatalf("CastTypeName() = %q, want bytea", got)
+	}
+	if got := CastType(sc.Cast, sc.CastHint); got != SQLTypeBytea {
+		t.Fatalf("CastType() = %v, want bytea", got)
+	}
+
+	// Verify iota stability and RangePredicate grouping.
+	if ScalarContainedBy <= ScalarContains {
+		t.Fatalf("ScalarContainedBy (%d) must be after ScalarContains (%d)", ScalarContainedBy, ScalarContains)
+	}
+	if ScalarContains.RangePredicate() || ScalarContainedBy.RangePredicate() {
+		t.Fatal("@> and <@ must not be classified as range-only predicates")
+	}
+	for _, op := range []ScalarOp{ScalarOverlaps, ScalarRangeNotExtendRight, ScalarRangeNotExtendLeft, ScalarRangeAdjacent} {
+		if !op.RangePredicate() {
+			t.Fatalf("op %d should be classified as RangePredicate", op)
+		}
+	}
+}

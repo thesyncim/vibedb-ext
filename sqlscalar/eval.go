@@ -223,6 +223,25 @@ func (r *State) evalBinaryNode(
 			}
 		}
 		return r.evalScalarContains(left, right, arena)
+	case sqlast.ScalarContainedBy:
+		if r.Host != nil {
+			if out, ok, err := r.Host.EvalBinaryExt(r, node, left, right, arena); ok {
+				return out, err
+			}
+		}
+		return r.evalScalarContainedBy(left, right, arena)
+	case sqlast.ScalarRangeNotExtendRight, sqlast.ScalarRangeNotExtendLeft, sqlast.ScalarRangeAdjacent:
+		if r.Host != nil {
+			if out, ok, err := r.Host.EvalBinaryExt(r, node, left, right, arena); ok {
+				return out, err
+			}
+		}
+		if left.Value.Kind == KindString && right.Value.Kind == KindString {
+			if v, handled := tryEvalDateRangeBool(node.Op, left.Value.SVal, right.Value.SVal); handled {
+				return v, nil
+			}
+		}
+		return ScalarValue{}, &ScalarTypeError{Pos: node.Pos, Operation: scalarOperationName(node.Op), Left: valueTypeOfScalar(left.Value), Right: valueTypeOfScalar(right.Value)}
 	case sqlast.ScalarConcat:
 		if r.Host != nil {
 			if out, ok, err := r.Host.EvalBinaryExt(r, node, left, right, arena); ok {
@@ -290,6 +309,20 @@ func (r *State) evalBinaryNode(
 		}
 		if out, ok := evalTimestampIntervalArith(arena, left.Value.SVal, right.Value.SVal, node.Op == sqlast.ScalarSubtract); ok {
 			return ScalarValue{Value: out}, nil
+		}
+		if v, handled, err := tryEvalDateRangeArith(node.Op, left.Value.SVal, right.Value.SVal, arena); handled {
+			return v, err
+		}
+	}
+	if node.Op == sqlast.ScalarMultiply && left.Value.Kind == KindString && right.Value.Kind == KindString {
+		if v, handled, err := tryEvalDateRangeArith(node.Op, left.Value.SVal, right.Value.SVal, arena); handled {
+			return v, err
+		}
+	}
+	if (node.Op == sqlast.ScalarShiftLeft || node.Op == sqlast.ScalarShiftRight) &&
+		left.Value.Kind == KindString && right.Value.Kind == KindString {
+		if v, handled := tryEvalDateRangeBool(node.Op, left.Value.SVal, right.Value.SVal); handled {
+			return v, nil
 		}
 	}
 	if node.Op == sqlast.ScalarMultiply {
@@ -504,6 +537,14 @@ func scalarOperationName(op sqlast.ScalarOp) string {
 		return "overlaps"
 	case sqlast.ScalarContains:
 		return "contains"
+	case sqlast.ScalarContainedBy:
+		return "contained by"
+	case sqlast.ScalarRangeNotExtendRight:
+		return "does not extend to the right of"
+	case sqlast.ScalarRangeNotExtendLeft:
+		return "does not extend to the left of"
+	case sqlast.ScalarRangeAdjacent:
+		return "is adjacent to"
 	case sqlast.ScalarPositive:
 		return "unary plus"
 	default:

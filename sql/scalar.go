@@ -76,6 +76,14 @@ const (
 	// ScalarContains is PostgreSQL's @> jsonb/array/daterange containment operator.
 	// Appended after ScalarBitNot so existing iota values never shift.
 	ScalarContains
+	// ScalarContainedBy is PostgreSQL's <@ jsonb/array/daterange contained-by operator.
+	ScalarContainedBy
+	// ScalarRangeNotExtendRight is PostgreSQL's &< range operator.
+	ScalarRangeNotExtendRight
+	// ScalarRangeNotExtendLeft is PostgreSQL's &> range operator.
+	ScalarRangeNotExtendLeft
+	// ScalarRangeAdjacent is PostgreSQL's -|- range adjacency operator.
+	ScalarRangeAdjacent
 )
 
 // Conditional reports whether op selects among its operands. Variadic SQL
@@ -98,8 +106,11 @@ func (op ScalarOp) VectorDistance() bool {
 	return op >= ScalarVecCosineDist && op <= ScalarVecInnerProduct
 }
 
-// RangePredicate reports whether op is a PostgreSQL range/array boolean operator (&&).
-func (op ScalarOp) RangePredicate() bool { return op == ScalarOverlaps }
+// RangePredicate reports whether op is a PostgreSQL range-only boolean operator
+// (&&, &<, &>, -|-).
+func (op ScalarOp) RangePredicate() bool {
+	return op == ScalarOverlaps || (op >= ScalarRangeNotExtendRight && op <= ScalarRangeAdjacent)
+}
 
 // ScalarCastTarget is one closed, executable SQL conversion domain. JSON is
 // deliberately the textual json type, not jsonb: the engine preserves exact
@@ -160,6 +171,8 @@ const (
 	// generic text-stored types so relative date literals resolve against the
 	// statement clock regardless of surrounding context.
 	ScalarCastHintDate
+	// ScalarCastHintBytea marks a cast to PostgreSQL's binary BYTEA type.
+	ScalarCastHintBytea
 )
 
 // IsTimestamp reports whether h tags a TIMESTAMP or TIMESTAMPTZ cast.

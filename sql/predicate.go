@@ -610,6 +610,18 @@ func (p *Parser) parseScalarCondition(
 	if p.tok.kind == tokContains {
 		return p.parseScalarBinaryTruthTail(ctx, left, pos, ScalarContains)
 	}
+	if p.tok.kind == tokContainedBy {
+		return p.parseScalarBinaryTruthTail(ctx, left, pos, ScalarContainedBy)
+	}
+	if p.tok.kind == tokRangeNotExtendRight {
+		return p.parseScalarBinaryTruthTail(ctx, left, pos, ScalarRangeNotExtendRight)
+	}
+	if p.tok.kind == tokRangeNotExtendLeft {
+		return p.parseScalarBinaryTruthTail(ctx, left, pos, ScalarRangeNotExtendLeft)
+	}
+	if p.tok.kind == tokRangeAdjacent {
+		return p.parseScalarBinaryTruthTail(ctx, left, pos, ScalarRangeAdjacent)
+	}
 	if p.tok.kind == tokTSMatch {
 		return p.parseScalarBinaryTruthTail(ctx, left, pos, ScalarTSMatch)
 	}
@@ -706,6 +718,30 @@ func (p *Parser) parseLeafTail(
 			return nil, p.errHere("&& does not apply to an aggregate result")
 		}
 		return p.parseScalarBinaryTruthTail(ctx, p.scalarFromColumn(ResultColumn{Path: path, Pos: pos}), pos, ScalarOverlaps)
+	}
+	if p.tok.kind == tokContainedBy {
+		if agg != AggNone {
+			return nil, p.errHere("<@ does not apply to an aggregate result")
+		}
+		return p.parseScalarBinaryTruthTail(ctx, p.scalarFromColumn(ResultColumn{Path: path, Pos: pos}), pos, ScalarContainedBy)
+	}
+	if p.tok.kind == tokRangeNotExtendRight {
+		if agg != AggNone {
+			return nil, p.errHere("&< does not apply to an aggregate result")
+		}
+		return p.parseScalarBinaryTruthTail(ctx, p.scalarFromColumn(ResultColumn{Path: path, Pos: pos}), pos, ScalarRangeNotExtendRight)
+	}
+	if p.tok.kind == tokRangeNotExtendLeft {
+		if agg != AggNone {
+			return nil, p.errHere("&> does not apply to an aggregate result")
+		}
+		return p.parseScalarBinaryTruthTail(ctx, p.scalarFromColumn(ResultColumn{Path: path, Pos: pos}), pos, ScalarRangeNotExtendLeft)
+	}
+	if p.tok.kind == tokRangeAdjacent {
+		if agg != AggNone {
+			return nil, p.errHere("-|- does not apply to an aggregate result")
+		}
+		return p.parseScalarBinaryTruthTail(ctx, p.scalarFromColumn(ResultColumn{Path: path, Pos: pos}), pos, ScalarRangeAdjacent)
 	}
 	if p.tok.kind == tokTSMatch {
 		if agg != AggNone {

@@ -72,6 +72,20 @@ func (r *State) evalCast(
 			}
 			*arena = (*arena)[:start]
 		}
+		if node.Cast == sqlast.ScalarCastText && node.SQLType == sqlast.SQLTypeBytea {
+			if left.Value.Kind != KindString {
+				return ScalarValue{}, &ScalarTypeError{
+					Pos: node.Pos, Operation: "cast to bytea", Left: valueTypeOfScalar(left.Value), Right: TypeAny,
+				}
+			}
+			start := len(*arena)
+			var err error
+			if *arena, err = pginput.AppendByteaHex(*arena, left.Value.SVal); err != nil {
+				*arena = (*arena)[:start]
+				return ScalarValue{}, &ScalarInvalidTextError{Pos: node.Pos, Target: "BYTEA"}
+			}
+			return arenaStringValue(arena, start), nil
+		}
 		out := castScalarText(left)
 		if node.Cast == sqlast.ScalarCastText && node.IsQChar && out.Value.Kind == KindString {
 			start := len(*arena)

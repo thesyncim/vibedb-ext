@@ -9,7 +9,7 @@ import (
 // immediately followed by '(', so bare field names like "length", "left",
 // "right", "trim", or "lower" remain ordinary JSON paths.
 var scalarFuncNames = [...]string{
-	"abs", "acosd", "acosh", "array_dims", "array_length", "array_lower", "array_ndims",
+	"abs", "acosd", "acosh", "armor", "array_dims", "array_length", "array_lower", "array_ndims",
 	"array_to_string", "array_upper", "ascii", "asind", "asinh", "atan2d", "atand", "atanh",
 	"btrim", "cardinality",
 	"ceil", "ceiling", "char_length", "character_length", "chr",
@@ -18,7 +18,7 @@ var scalarFuncNames = [...]string{
 	"crypt", "current_catalog", "current_database", "current_date", "current_role",
 	"current_schema", "current_schemas", "current_setting", "current_time", "current_timestamp", "current_user",
 	"currval", "date_part", "date_trunc", "daterange", "daterange_contains_date", "daterange_contains_range",
-	"daterange_overlaps", "digest", "dmetaphone", "dmetaphone_alt", "erf", "erfc", "exp",
+	"daterange_overlaps", "dearmor", "digest", "dmetaphone", "dmetaphone_alt", "erf", "erfc", "exp",
 	"extract", "float4send", "float8send", "floor", "format_type", "gamma", "gen_random_bytes", "gen_random_uuid",
 	"gen_salt", "gcd", "getdatabaseencoding", "graph_cost", "graph_distance", "graph_edges", "graph_node_count",
 	"graph_path", "graph_reachable", "hmac", "immutable_unaccent", "initcap",
@@ -28,7 +28,7 @@ var scalarFuncNames = [...]string{
 	"jsonb_pretty", "jsonb_set", "jsonb_strip_nulls", "jsonb_typeof", "l1_distance",
 	"l2_distance", "lastval", "lcm", "left", "length", "levenshtein",
 	"levenshtein_less_equal", "lgamma", "ln", "localtime", "localtimestamp", "log",
-	"log10", "lower", "lower_inf", "lpad", "ltrim",
+	"log10", "lower", "lower_inc", "lower_inf", "lpad", "ltrim",
 	"md5", "mod", "nextval", "now", "obj_description",
 	"octet_length", "parse_ident", "pg_get_constraintdef", "pg_get_expr", "pg_get_indexdef", "pg_get_serial_sequence",
 	"pg_input_is_valid", "pg_stat_statements_reset", "pg_table_is_visible", "phraseto_tsquery", "pi",
@@ -42,7 +42,7 @@ var scalarFuncNames = [...]string{
 	"to_json", "to_jsonb", "to_timestamp", "to_tsquery", "to_tsvector",
 	"transaction_timestamp", "translate", "trim", "trunc", "ts_headline",
 	"ts_rank", "ts_rank_cd", "tsvector_to_array", "unaccent", "upper",
-	"upper_inf", "uuid_generate_v4", "uuid_generate_v5", "uuid_nil", "uuid_ns_dns",
+	"upper_inc", "upper_inf", "uuid_generate_v4", "uuid_generate_v5", "uuid_nil", "uuid_ns_dns",
 	"uuid_ns_oid", "uuid_ns_url", "uuid_ns_x500", "vector_dims", "vector_norm",
 	"version", "websearch_to_tsquery", "word_similarity",
 }

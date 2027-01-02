@@ -625,6 +625,14 @@ func dumpScalarOp(op ScalarOp) string {
 		return "&&"
 	case ScalarContains:
 		return "@>"
+	case ScalarContainedBy:
+		return "<@"
+	case ScalarRangeNotExtendRight:
+		return "&<"
+	case ScalarRangeNotExtendLeft:
+		return "&>"
+	case ScalarRangeAdjacent:
+		return "-|-"
 	case ScalarSubscript:
 		return "[]"
 	case ScalarTSMatch:

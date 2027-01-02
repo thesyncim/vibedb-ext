@@ -36,27 +36,30 @@ const (
 	tokMinus
 	tokSlash
 	tokPercent
-	tokConcat          // ||
-	tokDoubleColon     // ::, PostgreSQL's left-chaining postfix cast operator
-	tokJSONArrow       // ->, constant JSON path segment
-	tokJSONText        // ->>, terminal JSON path segment returned as text
-	tokRegexMatch      // ~
-	tokRegexIMatch     // ~*
-	tokRegexNotMatch   // !~
-	tokRegexNotIMatch  // !~*
-	tokJSONAnyKey      // ?|
-	tokJSONAllKeys     // ?&
-	tokContainedBy     // <@
-	tokVecCosineDist   // <=>
-	tokVecL2Dist       // <->
-	tokVecInnerProduct // <#>
-	tokOverlaps        // &&
-	tokTSMatch         // @@
-	tokLShift          // <<
-	tokRShift          // >>
-	tokBitAnd          // &
-	tokBitOr           // |
-	tokBitXor          // #
+	tokConcat              // ||
+	tokDoubleColon         // ::, PostgreSQL's left-chaining postfix cast operator
+	tokJSONArrow           // ->, constant JSON path segment
+	tokJSONText            // ->>, terminal JSON path segment returned as text
+	tokRegexMatch          // ~
+	tokRegexIMatch         // ~*
+	tokRegexNotMatch       // !~
+	tokRegexNotIMatch      // !~*
+	tokJSONAnyKey          // ?|
+	tokJSONAllKeys         // ?&
+	tokContainedBy         // <@
+	tokVecCosineDist       // <=>
+	tokVecL2Dist           // <->
+	tokVecInnerProduct     // <#>
+	tokOverlaps            // &&
+	tokTSMatch             // @@
+	tokLShift              // <<
+	tokRShift              // >>
+	tokBitAnd              // &
+	tokBitOr               // |
+	tokBitXor              // #
+	tokRangeNotExtendRight // &<
+	tokRangeNotExtendLeft  // &>
+	tokRangeAdjacent       // -|-
 )
 
 // A token is one lexeme. text is a slice of the source for identifiers,

@@ -131,6 +131,10 @@ func (lx *lexer) next() token {
 			}
 			return token{kind: tokJSONArrow, pos: start}
 		}
+		if lx.pos+1 < len(lx.src) && lx.src[lx.pos] == '|' && lx.src[lx.pos+1] == '-' {
+			lx.pos += 2
+			return token{kind: tokRangeAdjacent, pos: start}
+		}
 		return token{kind: tokMinus, pos: start}
 	case '/':
 		return token{kind: tokSlash, pos: start}
@@ -241,6 +245,12 @@ func (lx *lexer) next() token {
 	case '&':
 		if lx.accept('&') {
 			return token{kind: tokOverlaps, pos: start}
+		}
+		if lx.accept('<') {
+			return token{kind: tokRangeNotExtendRight, pos: start}
+		}
+		if lx.accept('>') {
+			return token{kind: tokRangeNotExtendLeft, pos: start}
 		}
 		return token{kind: tokBitAnd, pos: start}
 	case '#':
