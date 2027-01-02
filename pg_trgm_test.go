@@ -148,6 +148,40 @@ func TestPGTrgmOperatorsAndLimits(t *testing.T) {
 	}
 }
 
+func TestShowTrgmPG18Parity(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", `{}`},
+		{"a", `{"  a"," a "}`},
+		{"ab", `{"  a"," ab","ab "}`},
+		{"cat", `{"  c"," ca","at ",cat}`},
+		{"foo bar", `{"  b","  f"," ba"," fo","ar ",bar,foo,"oo "}`},
+		{"123", `{"  1"," 12",123,"23 "}`},
+		{"NULL", `{"  n"," nu","ll ",nul,ull}`},
+		{"café", `{0xef5960,"  c"," ca",0x544980,caf}`},
+		{"é", `{0xe69b54,0xe82c48}`},
+		{"über", `{0xb1fa7d,0x0d7f89,0x4f84fe,ber,"er "}`},
+		{"日本語", `{0x8194c0,0x836e53,0x1dc363,0x1e22e9}`},
+		{"á", `{0xd4138f,0xef3378}`},
+		{"ñ", `{0xb00338,0x363b6e}`},
+		{"ö", `{0x13965c,0x75264c}`},
+	}
+	var dst []byte
+	for _, tc := range cases {
+		got := string(AppendShowTrgm(dst[:0], []byte(tc.in)))
+		if got != tc.want {
+			t.Errorf("AppendShowTrgm(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	// Long ASCII string (>256 bytes) exercises the non-stack path with the same quoting rule.
+	longASCII := string(bytes.Repeat([]byte("cat "), 80))
+	if got, want := string(AppendShowTrgm(dst[:0], []byte(longASCII))), `{"  c"," ca","at ",cat}`; got != want {
+		t.Errorf("AppendShowTrgm(longASCII) = %q, want %q", got, want)
+	}
+}
+
 func TestPGTrgmZeroAllocs(t *testing.T) {
 	a := []byte("distributed postgresql database engine")
 	b := []byte("distributed postgres storage engine")
