@@ -374,6 +374,12 @@ type TableRef struct {
 	// into VALUES column names, so catalog-aware validation can report exact
 	// PostgreSQL arity mismatches (SQLSTATE 42P10) before failing closed.
 	ColumnAliasCount int
+	// ColumnAliases preserves the explicit column alias names from a table or
+	// derived-table column alias list (`FROM t AS f(a, b)`,
+	// `FROM (SELECT ...) AS d(a, b)`) when the list is not lowered into VALUES
+	// column names. Empty when no list was written or when VALUES renamed its
+	// outputs directly.
+	ColumnAliases []string
 	// Lateral is non-nil only when the statement explicitly wrote LATERAL. It
 	// owns both the stable outer-value slots and every correlated path occurrence
 	// that consumes one.

@@ -132,11 +132,18 @@ func (p *Parser) parseInTail(
 	pos, operatorPos int,
 	negated bool,
 ) (*Expr, error) {
+	openPos := p.tok.pos
 	if err := p.expect(tokLParen, "'(' after IN"); err != nil {
 		return nil, err
 	}
-	if p.atKeyword(kwSelect) || p.atKeyword(kwWith) {
-		sub, err := p.parsePredicateSubquery(false)
+	if p.atSubqueryStart() {
+		var sub *SelectStmt
+		var err error
+		if p.inSelectList {
+			sub, err = p.parseDeferredSelectScalarSubquery(openPos, false)
+		} else {
+			sub, err = p.parsePredicateSubqueryAllowValues(false)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -257,11 +264,35 @@ func (p *Parser) parseInExprListTail(
 func (p *Parser) parseScalarInTail(
 	scalarCtx scalarExprContext,
 	left *ScalarExpr,
-	pos int,
+	pos, operatorPos int,
 	negated bool,
 ) (*Expr, error) {
+	openPos := p.tok.pos
 	if err := p.expect(tokLParen, "'(' after IN"); err != nil {
 		return nil, err
+	}
+	if p.atSubqueryStart() {
+		var sub *SelectStmt
+		var err error
+		if p.inSelectList {
+			sub, err = p.parseDeferredSelectScalarSubquery(openPos, false)
+		} else {
+			sub, err = p.parsePredicateSubqueryAllowValues(false)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if scalarCtx == scalarJoin {
+			return nil, newFeatureNotSupportedError(
+				p.lx.src, operatorPos, joinOnPredicateSubqueryUnsupported,
+			)
+		}
+		e := p.exprs.one()
+		*e = Expr{
+			Kind: ExprIn, Negated: negated, Column: -1,
+			ScalarLeft: left, Subquery: sub, Value: Operand{Pos: operatorPos}, Pos: pos,
+		}
+		return e, nil
 	}
 	if p.tok.kind == tokRParen {
 		return nil, p.errHere("IN () has no alternatives; an empty membership matches nothing, so the statement is a mistake rather than a filter")

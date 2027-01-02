@@ -411,6 +411,9 @@ func (p *Parser) finishPlainTableName(ref TableRef, head token) (TableRef, error
 	if alias != "" {
 		ref.Alias = alias
 	}
+	if err := p.parseTableColumnAliases(&ref); err != nil {
+		return ref, err
+	}
 	return ref, nil
 }
 

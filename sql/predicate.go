@@ -291,7 +291,7 @@ func (p *Parser) parsePrimary(ctx exprContext) (*Expr, error) {
 			// the FROM clause is known.
 			sub, err = p.parseDeferredSelectScalarSubquery(openPos, true)
 		} else {
-			sub, err = p.parsePredicateSubquery(true)
+			sub, err = p.parsePredicateSubqueryAllowValues(true)
 		}
 		if err != nil {
 			return nil, err
@@ -624,8 +624,9 @@ func (p *Parser) parseScalarCondition(
 		p.advance()
 		return p.parseScalarLikeTail(scalarCtx, left, pos, negated, insensitive)
 	case p.atKeyword(kwIn):
+		operatorPos := p.tok.pos
 		p.advance() // IN
-		return p.parseScalarInTail(scalarCtx, left, pos, negated)
+		return p.parseScalarInTail(scalarCtx, left, pos, operatorPos, negated)
 	case p.atKeyword(kwBetween):
 		p.advance() // BETWEEN
 		return p.parseScalarBetweenTail(scalarCtx, left, pos, negated)

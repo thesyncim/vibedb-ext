@@ -390,7 +390,9 @@ func (p *Parser) parseOnCommitClause() (TempTableOnCommit, int, error) {
 func (p *Parser) parseTableItems() error {
 	p.advance() // '('
 	if p.tok.kind == tokRParen {
-		return p.errHere("a column list may not be empty; write CREATE TABLE without one to declare a table with no schema")
+		p.advance()
+		p.tbl.EmptyColumnList = true
+		return nil
 	}
 	columns := p.cols[:0]
 	keys := p.keyPaths[:0]

@@ -85,10 +85,64 @@ func (p *Parser) parseCreate(dst *Statement) error {
 			return p.errHere("expected TRIGGER")
 		}
 		return p.featureNotSupportedHere("constraint and event triggers are unsupported")
+	case tokenTextEqual(p.tok, "DATABASE"):
+		return p.parseCreateDatabase()
 	case p.tok.kind == tokIdent && isUnsupportedCreateObject(p.tok.text):
 		return p.featureNotSupportedHere("CREATE " + asciiUpper(p.tok.text) + " is not supported")
 	}
 	return p.errHere("expected TABLE, INDEX, VIEW, or MATERIALIZED VIEW after CREATE")
+}
+
+// parseCreateDatabase validates the structural CREATE DATABASE grammar before
+// returning FeatureNotSupportedError (SQLSTATE 0A000), keeping missing or
+// malformed syntax as ParseError (SQLSTATE 42601).
+func (p *Parser) parseCreateDatabase() error {
+	pos := p.tok.pos
+	p.advance() // DATABASE
+	if p.tok.kind != tokIdent && p.tok.kind != tokQuotedIdent {
+		return p.errHere("expected a database name")
+	}
+	if p.tok.text == "" {
+		return p.errHere("a database name may not be empty")
+	}
+	p.advance()
+	p.acceptKeyword(kwWith)
+	for p.tok.kind != tokEOF && p.tok.kind != tokSemicolon {
+		if p.tok.kind == tokError {
+			return p.errHere(p.tok.text)
+		}
+		if p.tok.kind != tokIdent && p.tok.kind != tokQuotedIdent {
+			return p.errHere("expected a CREATE DATABASE option")
+		}
+		if tokenTextEqual(p.tok, "CONNECTION") {
+			p.advance()
+			if !tokenTextEqual(p.tok, "LIMIT") {
+				return p.errHere("expected LIMIT after CONNECTION")
+			}
+		}
+		p.advance()
+		if p.tok.kind == tokEq {
+			p.advance()
+		}
+		if p.tok.kind == tokMinus || p.tok.kind == tokPlus {
+			p.advance()
+			if p.tok.kind != tokNumber {
+				return p.errHere("expected a number in CREATE DATABASE option")
+			}
+			p.advance()
+			continue
+		}
+		switch p.tok.kind {
+		case tokIdent, tokQuotedIdent, tokString, tokNumber:
+			p.advance()
+		default:
+			return p.errHere("expected a value for CREATE DATABASE option")
+		}
+	}
+	if err := p.expectEnd(); err != nil {
+		return err
+	}
+	return newFeatureNotSupportedError(p.lx.src, pos, "CREATE DATABASE is not supported")
 }
 
 func isUnsupportedCreateObject(name string) bool {

@@ -122,8 +122,12 @@ type CreateTableStmt struct {
 	// OnCommit records the ON COMMIT action for a temporary table.
 	OnCommit TempTableOnCommit
 	// Columns are the declared constraints, in source order. Nil for a table
-	// declared without a column list, which is a table with no schema.
+	// declared without a column list, which is a table with no schema, and for
+	// an explicit zero-column table (`CREATE TABLE t ()`), which sets
+	// EmptyColumnList.
 	Columns []ColumnDef
+	// EmptyColumnList records an explicit `()` zero-column list (`CREATE TABLE t ()`).
+	EmptyColumnList bool
 	// PrimaryKey holds the paths of the declared primary key, in the declared
 	// order, or nil. A column-level PRIMARY KEY and a table-level PRIMARY KEY
 	// (a, b) both land here, so a consumer never has to look in two places.

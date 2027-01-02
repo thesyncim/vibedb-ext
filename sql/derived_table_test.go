@@ -158,8 +158,16 @@ func TestDerivedTableSyntaxErrorsArePrecise(t *testing.T) {
 			want: "requires a non-empty alias",
 		},
 		{
-			name: "double opening parenthesis", src: `SELECT * FROM ((SELECT * FROM docs)) AS d`, pos: 15,
+			name: "double opening non-query body", src: `SELECT * FROM ((docs)) AS d`, pos: 15,
 			want: "expected SELECT, WITH or VALUES in a derived table",
+		},
+		{
+			name: "double empty body", src: `SELECT * FROM (()) AS d`, pos: 15,
+			want: "expected SELECT, WITH or VALUES in a derived table",
+		},
+		{
+			name: "unterminated double opening body", src: `SELECT * FROM ((SELECT * FROM docs) AS d`, pos: 40,
+			want: "unterminated subquery",
 		},
 	})
 }
@@ -221,37 +229,42 @@ func TestDerivedRelationsAreValidJoinOperands(t *testing.T) {
 	}
 }
 
-func TestDerivedTableColumnAliasListsStayTyped(t *testing.T) {
+func TestDerivedTableColumnAliasListsPreserveNames(t *testing.T) {
 	for _, test := range []struct {
-		src    string
-		marker string
+		src         string
+		wantAliases []string
 	}{
 		{
-			src:    `SELECT d.id FROM (SELECT id FROM docs) AS d(id)`,
-			marker: `(id)`,
+			src:         `SELECT d.id FROM (SELECT id FROM docs) AS d(id)`,
+			wantAliases: []string{"id"},
 		},
 		{
 			src: `SELECT outer_d.id FROM (` +
 				`SELECT inner_d.id FROM (SELECT id FROM docs) inner_d(id)` +
 				`) outer_d`,
-			marker: `(id)`,
+			wantAliases: nil,
 		},
 		{
-			src:    `SELECT d.id FROM (SELECT id FROM docs) AS d("renamed", order)`,
-			marker: `("renamed"`,
+			src:         `SELECT d.renamed FROM (SELECT id, x FROM docs) AS d("renamed", order)`,
+			wantAliases: []string{"renamed", "order"},
 		},
 	} {
 		t.Run(test.src, func(t *testing.T) {
-			_, err := Parse(test.src)
-			var unsupported *FeatureNotSupportedError
-			if !errors.As(err, &unsupported) {
-				t.Fatalf("Parse error = %T %v, want *FeatureNotSupportedError", err, err)
+			stmt, err := Parse(test.src)
+			if err != nil {
+				t.Fatalf("Parse error = %v", err)
 			}
-			wantPos := strings.Index(test.src, test.marker)
-			if unsupported.Pos != wantPos ||
-				!strings.Contains(unsupported.Msg, "column alias lists") {
-				t.Fatalf("typed refusal = offset %d, %q; want %d naming column alias lists",
-					unsupported.Pos, unsupported.Msg, wantPos)
+			ref := &stmt.From[0]
+			if ref.ColumnAliasCount != len(test.wantAliases) {
+				t.Fatalf("ColumnAliasCount = %d, want %d", ref.ColumnAliasCount, len(test.wantAliases))
+			}
+			for i, want := range test.wantAliases {
+				if ref.ColumnAliases[i] != want {
+					t.Fatalf("ColumnAliases[%d] = %q, want %q", i, ref.ColumnAliases[i], want)
+				}
+			}
+			if err := checkPrint(t, stmt, test.src, false); err != nil {
+				t.Fatalf("AppendSelect round-trip refused: %v", err)
 			}
 		})
 	}
