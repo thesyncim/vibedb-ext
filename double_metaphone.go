@@ -1,7 +1,5 @@
 package ext
 
-import "unicode/utf8"
-
 // Double Metaphone (Lawrence Philips / PostgreSQL fuzzystrmatch).
 const dmetaphoneMaxCode = 4
 
@@ -35,18 +33,28 @@ func dmIsVowel(c byte) bool {
 }
 
 func dmAt(s []byte, pos int) byte {
-	if pos < 0 || pos >= len(s) {
+	if pos < 0 {
 		return 0
+	}
+	if pos >= len(s) {
+		return ' '
 	}
 	return s[pos]
 }
 
 func dmMatch1(s []byte, pos int, t string) bool {
-	if pos < 0 || pos+len(t) > len(s) {
+	if pos < 0 {
 		return false
 	}
 	for i := 0; i < len(t); i++ {
-		if s[pos+i] != t[i] {
+		idx := pos + i
+		var c byte
+		if idx >= len(s) {
+			c = ' '
+		} else {
+			c = s[idx]
+		}
+		if c != t[i] {
 			return false
 		}
 	}
@@ -77,37 +85,16 @@ func dmIsSlavoGermanic(s []byte) bool {
 	return false
 }
 
-// normalizeDMInput uppercases src into a stack buffer while handling Latin
-// diacritics and preserving 'Ç' (as 0xC7 sentinel -> S) and 'Ñ' (-> N).
+// normalizeDMInput uppercases ASCII bytes into a stack buffer while keeping
+// non-ASCII bytes and punctuation as positional separators (matching PG 18.6
+// UTF-8 fuzzystrmatch dmetaphone.c).
 func normalizeDMInput(dst []byte, src []byte) []byte {
-	for i := 0; i < len(src) && len(dst) < cap(dst); {
+	for i := 0; i < len(src) && len(dst) < cap(dst); i++ {
 		c := src[i]
-		if c < utf8.RuneSelf {
-			if c >= 'a' && c <= 'z' {
-				c -= 'a' - 'A'
-			}
-			if (c >= 'A' && c <= 'Z') || c == ' ' {
-				dst = append(dst, c)
-			}
-			i++
-			continue
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
 		}
-		r, sz := utf8.DecodeRune(src[i:])
-		i += sz
-		if r == 'Ç' || r == 'ç' {
-			dst = append(dst, 0xC7) // sentinel for cedilla -> S
-			continue
-		}
-		if r >= 0x00C0 && r < 0x0180 {
-			entry := latinUnaccentTable[r-0x00C0]
-			for k := 0; k < 2 && entry[k] != 0 && len(dst) < cap(dst); k++ {
-				ch := entry[k]
-				if ch >= 'a' && ch <= 'z' {
-					ch -= 'a' - 'A'
-				}
-				dst = append(dst, ch)
-			}
-		}
+		dst = append(dst, c)
 	}
 	return dst
 }
@@ -152,6 +139,23 @@ func computeDoubleMetaphone(src []byte) dmBuilder {
 			b.add("S", "S")
 			cur++
 		case 'C':
+			// Various Germanic / classical exceptions.
+			if cur > 1 && !dmIsVowel(dmAt(s, cur-2)) && dmMatch1(s, cur-1, "ACH") &&
+				(dmAt(s, cur+2) != 'I' && (dmAt(s, cur+2) != 'E' || dmMatch2(s, cur-2, "BACHER", "MACHER"))) {
+				b.add("K", "K")
+				cur += 2
+				break
+			}
+			if cur == 0 && dmMatch1(s, cur, "CAESAR") {
+				b.add("S", "S")
+				cur += 2
+				break
+			}
+			if dmMatch1(s, cur, "CHIA") {
+				b.add("K", "K")
+				cur += 2
+				break
+			}
 			switch {
 			case dmMatch1(s, cur, "CH"):
 				if cur > 0 && dmMatch1(s, cur, "CHAE") {
@@ -476,14 +480,16 @@ func computeDoubleMetaphone(src []byte) dmBuilder {
 			if dmMatch1(s, cur, "WR") {
 				b.add("R", "R")
 				cur += 2
-			} else if cur == 0 && (dmIsVowel(dmAt(s, cur+1)) || dmMatch1(s, cur, "WH")) {
+				break
+			}
+			if cur == 0 && (dmIsVowel(dmAt(s, cur+1)) || dmMatch1(s, cur, "WH")) {
 				if dmIsVowel(dmAt(s, cur+1)) {
 					b.add("A", "F")
 				} else {
 					b.add("A", "A")
 				}
-				cur++
-			} else if (cur == last && dmIsVowel(dmAt(s, cur-1))) ||
+			}
+			if (cur == last && dmIsVowel(dmAt(s, cur-1))) ||
 				dmMatch4(s, cur-1, "EWSKI", "EWSKY", "OWSKI", "OWSKY") ||
 				dmMatch1(s, 0, "SCH") {
 				b.add("", "F")

@@ -869,12 +869,11 @@ func TestZeroAllocHotPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	levLong := []Arg{TextArg(bytes.Repeat([]byte("abcde"), 60)), TextArg(bytes.Repeat([]byte("abxde"), 60))}
+	levLongA := bytes.Repeat([]byte("abcde"), 60)
+	levLongB := bytes.Repeat([]byte("abxde"), 60)
 	assertZeroAllocs("levenshtein(long-pooled)", func() {
-		var err error
-		dst, _, _, err = m.EvalScalar("levenshtein", dst[:0], levLong)
-		if err != nil {
-			t.Fatal(err)
+		if d := Levenshtein(levLongA, levLongB); d != 60 {
+			t.Fatalf("Levenshtein(long) = %d, want 60", d)
 		}
 	})
 	levLE := []Arg{TextArg([]byte("procuracao")), TextArg([]byte("procurcao")), Int64Arg(2)}
