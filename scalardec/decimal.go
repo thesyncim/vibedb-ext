@@ -460,7 +460,9 @@ func (d *Decimal) modulo(pos int, budget *Budget) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	d.result.Rem(&d.left, &d.right)
+	// Rem discards the quotient buffer. Keep it in the same scratch that
+	// division uses for rounding, preserving truncation toward zero.
+	d.aux.QuoRem(&d.left, &d.right, &d.result)
 	return scale, nil
 }
 
