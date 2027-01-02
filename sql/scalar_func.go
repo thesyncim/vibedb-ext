@@ -19,7 +19,7 @@ var scalarFuncNames = [...]string{
 	"crypt", "current_catalog", "current_database", "current_date", "current_role",
 	"current_schema", "current_schemas", "current_setting", "current_time", "current_timestamp", "current_user",
 	"currval", "date_part", "date_trunc", "daterange", "daterange_contains_date", "daterange_contains_range",
-	"daitch_mokotoff", "daterange_overlaps", "dearmor", "difference", "digest", "dmetaphone", "dmetaphone_alt", "erf", "erfc", "exp",
+	"daitch_mokotoff", "daterange_overlaps", "dearmor", "decode", "difference", "digest", "dmetaphone", "dmetaphone_alt", "encode", "erf", "erfc", "exp",
 	"extract", "float4send", "float8send", "floor", "format_type", "gamma", "gen_random_bytes", "gen_random_uuid",
 	"gen_salt", "gcd", "getdatabaseencoding", "graph_cost", "graph_distance", "graph_edges", "graph_node_count",
 	"graph_path", "graph_reachable", "hmac", "immutable_unaccent", "initcap",
