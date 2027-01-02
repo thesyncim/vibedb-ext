@@ -33,7 +33,11 @@ func (p *printer) expr(e *Expr) {
 			p.operand(e.Value)
 		}
 	case ExprIn:
-		p.leaf(e)
+		if e.ScalarLeft != nil {
+			p.left(e.ScalarLeft)
+		} else {
+			p.leaf(e)
+		}
 		p.not(e)
 		p.word("IN")
 		if e.Subquery != nil {

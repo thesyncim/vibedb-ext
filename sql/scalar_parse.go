@@ -95,7 +95,7 @@ func (p *Parser) parseScalarExists(ctx scalarExprContext) (*ScalarExpr, error) {
 	p.advance() // EXISTS
 	openPos := p.tok.pos
 	p.advance() // '('
-	if !p.atKeyword(kwSelect) && !p.atKeyword(kwWith) {
+	if !p.atSubqueryStart() {
 		return nil, p.errHere("expected SELECT after EXISTS (")
 	}
 	if ctx == scalarUpdate || ctx == scalarJoin {
@@ -107,7 +107,7 @@ func (p *Parser) parseScalarExists(ctx scalarExprContext) (*ScalarExpr, error) {
 	if ctx == scalarSelect || p.inSelectList {
 		sub, err = p.parseDeferredSelectScalarSubquery(openPos, true)
 	} else {
-		sub, err = p.parsePredicateSubquery(true)
+		sub, err = p.parsePredicateSubqueryAllowValues(true)
 	}
 	if err != nil {
 		return nil, err

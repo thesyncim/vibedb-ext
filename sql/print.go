@@ -422,7 +422,9 @@ func (p *printer) tableRef(ref *TableRef, index int) {
 		p.word("AS")
 		p.ident(ref.Alias)
 	}
-	if ref.ColumnAliasCount > 0 {
+	if len(ref.ColumnAliases) > 0 {
+		p.names(ref.ColumnAliases)
+	} else if ref.ColumnAliasCount > 0 {
 		p.raw(" (")
 		for i := range ref.ColumnAliasCount {
 			if i > 0 {

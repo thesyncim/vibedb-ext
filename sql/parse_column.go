@@ -439,10 +439,41 @@ func (p *Parser) parseColumnTypeWithSerial() (JSONType, SerialKind, bool, string
 		if err := p.expect(tokRBracket, "']' for array type"); err != nil {
 			return 0, SerialNone, false, "", 0, err
 		}
+		if isTime && hasTimePrec {
+			var buf [16]byte
+			b := append(buf[:0], sqlType...)
+			b = append(b, '(')
+			b = strconv.AppendInt(b, int64(timePrec), 10)
+			b = append(b, ')')
+			sqlType = p.intern(b)
+		} else if isVector && vectorDim > 0 {
+			var buf [32]byte
+			b := append(buf[:0], "VECTOR("...)
+			b = strconv.AppendInt(b, int64(vectorDim), 10)
+			b = append(b, ')')
+			sqlType = p.intern(b)
+		}
+		if sqlType == "" {
+			switch {
+			case string(name) == "TEXT" || string(name) == "STRING" || string(name) == "CLOB":
+				sqlType = "TEXT"
+			case modified == "VARCHAR":
+				sqlType = "VARCHAR"
+			case string(name) == "BOOL" || string(name) == "BOOLEAN":
+				sqlType = "BOOLEAN"
+			case string(name) == "CHARACTER":
+				sqlType = "BPCHAR(1)"
+			}
+		}
+		if sqlType != "" {
+			var buf [48]byte
+			b := append(buf[:0], sqlType...)
+			b = append(b, '[', ']')
+			sqlType = p.intern(b)
+		}
 		kind = TypeArray
 		serial = SerialNone
 		exactNumeric = false
-		sqlType = ""
 		vectorDim = 0
 	}
 	if isTime && hasTimePrec && kind != TypeArray {

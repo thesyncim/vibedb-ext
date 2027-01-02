@@ -490,12 +490,22 @@ func (lx *lexer) lexQuoted(quote byte, kind tokenKind) token {
 	return errorToken(start, "unterminated quoted identifier")
 }
 
-// lexNumber scans a numeric literal and holds it to JSON's number grammar
-// rather than SQL's looser one.
+// lexNumber scans a numeric literal, supporting PostgreSQL integer radix
+// literals (0x/0o/0b) and '_' digit separators in addition to JSON numbers.
 func (lx *lexer) lexNumber() token {
 	start := lx.pos
 	lx.accept('-')
 	intStart := lx.pos
+	if intStart+1 < len(lx.src) && lx.src[intStart] == '0' {
+		switch lx.src[intStart+1] {
+		case 'x', 'X':
+			return lx.lexRadixNumber(start, intStart+2, "hexadecimal", "0x", isHexDigit)
+		case 'o', 'O':
+			return lx.lexRadixNumber(start, intStart+2, "octal", "0o", isOctDigit)
+		case 'b', 'B':
+			return lx.lexRadixNumber(start, intStart+2, "binary", "0b", isBinDigit)
+		}
+	}
 	if lx.cancel == nil && simdLexEnabled && len(lx.src)-lx.pos >= 16 {
 		lx.pos = scanDigitsSIMD(lx.src, lx.pos)
 	} else {
@@ -512,6 +522,9 @@ func (lx *lexer) lexNumber() token {
 	case lx.pos-intStart > 1 && lx.src[intStart] == '0':
 		return errorToken(start, "numeric literal has a leading zero")
 	}
+	if bad, ok := lx.scanDecimalUnderscoreTail(); !ok {
+		return bad
+	}
 	if lx.pos < len(lx.src) && lx.src[lx.pos] == '.' {
 		lx.pos++
 		fracStart := lx.pos
@@ -523,6 +536,9 @@ func (lx *lexer) lexNumber() token {
 		}
 		if lx.pos == fracStart {
 			return errorToken(start, "expected a digit after '.' in numeric literal")
+		}
+		if bad, ok := lx.scanDecimalUnderscoreTail(); !ok {
+			return bad
 		}
 	}
 	if lx.pos < len(lx.src) && (lx.src[lx.pos] == 'e' || lx.src[lx.pos] == 'E') {
@@ -540,6 +556,9 @@ func (lx *lexer) lexNumber() token {
 		if lx.pos == expStart {
 			return errorToken(start, "expected a digit in the exponent of a numeric literal")
 		}
+		if bad, ok := lx.scanDecimalUnderscoreTail(); !ok {
+			return bad
+		}
 	}
 	// A number butted against an identifier ("1abc") is a typo, not two
 	// tokens: silently lexing it as 1 followed by abc would turn a mistyped
@@ -549,6 +568,74 @@ func (lx *lexer) lexNumber() token {
 	}
 	return token{kind: tokNumber, text: lx.src[start:lx.pos], pos: start}
 }
+
+func (lx *lexer) scanDecimalUnderscoreTail() (token, bool) {
+	for lx.pos < len(lx.src) && lx.src[lx.pos] == '_' {
+		if lx.cancelAtByte() {
+			return lx.canceledToken(), false
+		}
+		underscorePos := lx.pos
+		lx.pos++
+		digitStart := lx.pos
+		for lx.pos < len(lx.src) && isDigit(lx.src[lx.pos]) {
+			if lx.cancelAtByte() {
+				return lx.canceledToken(), false
+			}
+			lx.pos++
+		}
+		if lx.pos == digitStart {
+			return errorToken(underscorePos, "expected a digit after '_' in numeric literal"), false
+		}
+	}
+	return token{}, true
+}
+
+func (lx *lexer) lexRadixNumber(start, body int, name, prefix string, valid func(byte) bool) token {
+	lx.pos = body
+	if lx.pos < len(lx.src) && lx.src[lx.pos] == '_' {
+		underscorePos := lx.pos
+		lx.pos++
+		if lx.pos >= len(lx.src) || !valid(lx.src[lx.pos]) {
+			return errorToken(underscorePos, "expected a "+name+" digit after '_'")
+		}
+	}
+	digitStart := lx.pos
+	for lx.pos < len(lx.src) {
+		if lx.cancelAtByte() {
+			return lx.canceledToken()
+		}
+		c := lx.src[lx.pos]
+		if valid(c) {
+			lx.pos++
+			continue
+		}
+		if c == '_' {
+			if lx.pos == digitStart {
+				break
+			}
+			underscorePos := lx.pos
+			lx.pos++
+			if lx.pos >= len(lx.src) || !valid(lx.src[lx.pos]) {
+				return errorToken(underscorePos, "expected a "+name+" digit after '_'")
+			}
+			continue
+		}
+		break
+	}
+	if lx.pos == digitStart {
+		return errorToken(start, "expected a "+name+" digit after '"+prefix+"'")
+	}
+	if lx.pos < len(lx.src) && isIdentPart(lx.src[lx.pos]) {
+		return errorToken(lx.pos, "unexpected character after a numeric literal")
+	}
+	return token{kind: tokNumber, text: lx.src[start:lx.pos], pos: start}
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+func isOctDigit(c byte) bool { return c >= '0' && c <= '7' }
+func isBinDigit(c byte) bool { return c == '0' || c == '1' }
 
 func errorToken(pos int, msg string) token {
 	return token{kind: tokError, text: msg, pos: pos}

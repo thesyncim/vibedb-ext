@@ -662,13 +662,13 @@ func checkScalarInvariants(t *testing.T, s *SelectStmt, e *ScalarExpr, outer *La
 		return 0
 	case ScalarUnary:
 		if e.Left == nil || e.Right != nil ||
-			(e.Op != ScalarPositive && e.Op != ScalarNegative) {
+			(e.Op != ScalarPositive && e.Op != ScalarNegative && e.Op != ScalarBitNot) {
 			t.Fatalf("scalar unary has invalid payload: %+v", e)
 		}
 		return checkScalarInvariants(t, s, e.Left, outer)
 	case ScalarBinary:
 		validOp := e.Op <= ScalarConcat || e.Op.Conditional() || e.Op.VectorDistance() ||
-			e.Op.RangePredicate() || e.Op.BitShift() || e.Op == ScalarSubscript || e.Op == ScalarTSMatch ||
+			e.Op.RangePredicate() || e.Op.Bitwise() || e.Op == ScalarSubscript || e.Op == ScalarTSMatch ||
 			e.Op == ScalarContains
 		if e.Left == nil || e.Right == nil || !validOp {
 			t.Fatalf("scalar binary has invalid payload: %+v", e)

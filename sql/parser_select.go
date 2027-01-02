@@ -423,6 +423,9 @@ func (expr *ScalarExpr) CastTypeName() string {
 	case ScalarCastNumeric:
 		return numericTypeName(expr.CastHint)
 	case ScalarCastJSON:
+		if expr.CastHint == ScalarCastHintJSONB {
+			return "jsonb"
+		}
 		return "json"
 	default:
 		return ""
@@ -463,13 +466,21 @@ func (p *Parser) parseSelectPath() (*PathExpr, error) {
 func (p *Parser) parseAggregateArgsAllowDistinct(agg AggKind) (*PathExpr, *ScalarExpr, int, string, []WindowOrderTerm, error) {
 	p.advance() // '('
 	distinctPos := -1
+	allPos := -1
 	if p.atKeyword(kwDistinct) {
 		distinctPos = p.tok.pos
+		p.advance()
+	} else if p.atKeyword(kwAll) {
+		// SQL's optional ALL quantifier selects the default non-DISTINCT reduction.
+		allPos = p.tok.pos
 		p.advance()
 	}
 	if agg == AggCount && p.tok.kind == tokStar {
 		if distinctPos >= 0 {
 			return nil, nil, -1, "", nil, p.errfAt(distinctPos, "COUNT(DISTINCT *) is not valid SQL")
+		}
+		if allPos >= 0 {
+			return nil, nil, -1, "", nil, p.errfAt(allPos, "COUNT(ALL *) is not valid SQL")
 		}
 		p.advance()
 		if err := p.expect(tokRParen, "')'"); err != nil {

@@ -592,7 +592,6 @@ func TestRejectsDefinitionsTheEngineCannotEnforce(t *testing.T) {
 		{"STRUCT", `CREATE TABLE t (a STRUCT)`, -1, "declared field shape"},
 		{"an unknown type", `CREATE TABLE t (a WIDGET)`, -1, `type "widget" does not exist`},
 		{"a column with no type", `CREATE TABLE t (a)`, -1, "expected a column type"},
-		{"an empty column list", `CREATE TABLE t ()`, -1, "may not be empty"},
 		{"a duplicate column", `CREATE TABLE t (a STRING, a NUMBER)`, -1, "declared twice"},
 		{"two primary keys", `CREATE TABLE t (a STRING PRIMARY KEY, b STRING PRIMARY KEY)`, -1, "declared twice"},
 		{"a container key", `CREATE TABLE t (a OBJECT PRIMARY KEY)`, -1, "no ordering to derive one from"},

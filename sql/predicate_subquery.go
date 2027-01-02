@@ -2,6 +2,42 @@ package sql
 
 import "errors"
 
+// atSubqueryStart reports whether the current token opens a SELECT, WITH,
+// VALUES, TABLE, or parenthesized query expression subquery.
+func (p *Parser) atSubqueryStart() bool {
+	if p.atKeyword(kwSelect) || p.atKeyword(kwWith) || p.atKeyword(kwValues) || p.atKeyword(kwTable) {
+		return true
+	}
+	if p.tok.kind != tokLParen {
+		return false
+	}
+	peek := p.lx
+	for depth := 1; depth <= maxSubqueryDepth; depth++ {
+		tok := peek.next()
+		if peek.cancelErr != nil {
+			p.lx.cancelErr = peek.cancelErr
+			return false
+		}
+		if tok.kind == tokLParen {
+			continue
+		}
+		return tok.kind == tokIdent && (tok.kw == kwSelect || tok.kw == kwWith || tok.kw == kwValues || tok.kw == kwTable)
+	}
+	return false
+}
+
+// parsePredicateSubqueryAllowValues parses a nested predicate query that may
+// also be a VALUES or TABLE expression.
+func (p *Parser) parsePredicateSubqueryAllowValues(exists bool) (*SelectStmt, error) {
+	capture := p.beginPredicateCorrelation()
+	sub, err := p.parseSubqueryScopedInternal(exists, &capture.scope, capture, true)
+	if err != nil {
+		return nil, err
+	}
+	sub.Correlation = p.finishCorrelationCapture(capture, false, false)
+	return sub, nil
+}
+
 // parsePredicateSubquery parses a nested predicate query with the complete
 // current FROM scope visible for qualified outer references. Local range
 // aliases are still resolved first by the child parser, so aliases and CTE
