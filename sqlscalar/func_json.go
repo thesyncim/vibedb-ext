@@ -1,8 +1,10 @@
 package sqlscalar
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/thesyncim/vibejson"
@@ -81,7 +83,83 @@ func (r *State) evalJSONNonStrictFunc(
 			return ScalarValue{}, fmt.Errorf("%w: %s requires an even number of arguments", ErrScalarType, name)
 		}
 		nPairs := argc / 2
-		dedup := name == "jsonb_build_object" && nPairs > 1
+		isJSONB := name == "jsonb_build_object"
+		if isJSONB && nPairs > 1 {
+			type jsonbBuildEntry struct {
+				key string
+				val int32
+			}
+			var entryStack [16]jsonbBuildEntry
+			var entries []jsonbBuildEntry
+			if nPairs <= len(entryStack) {
+				entries = entryStack[:nPairs]
+			} else {
+				entries = make([]jsonbBuildEntry, nPairs)
+			}
+			for i := range nPairs {
+				k, err := r.scalarJSONObjectKey(name, r.Values[argIdx[i*2]], true, arena, intermediate, intermediateCharge)
+				if err != nil {
+					return ScalarValue{}, err
+				}
+				entries[i] = jsonbBuildEntry{key: k, val: argIdx[i*2+1]}
+			}
+			// Stable sort by PostgreSQL canonical jsonb key order (length
+			// ascending, then lexicographic bytes) so duplicate keys stay in
+			// argument order for last-wins deduplication.
+			if len(entries) <= 32 {
+				for i := 1; i < len(entries); i++ {
+					cur := entries[i]
+					j := i - 1
+					for j >= 0 && (len(entries[j].key) > len(cur.key) ||
+						(len(entries[j].key) == len(cur.key) && entries[j].key > cur.key)) {
+						entries[j+1] = entries[j]
+						j--
+					}
+					entries[j+1] = cur
+				}
+			} else {
+				slices.SortStableFunc(entries, func(a, b jsonbBuildEntry) int {
+					if c := cmp.Compare(len(a.key), len(b.key)); c != 0 {
+						return c
+					}
+					return cmp.Compare(a.key, b.key)
+				})
+			}
+			out := 0
+			for i := range entries {
+				if out > 0 && entries[out-1].key == entries[i].key {
+					entries[out-1] = entries[i]
+				} else {
+					entries[out] = entries[i]
+					out++
+				}
+			}
+			entries = entries[:out]
+			var need int64 = 2
+			for i, e := range entries {
+				if i > 0 {
+					need = saturatedBytes(need, 1)
+				}
+				need = saturatedBytes(saturatedBytes(need, jsonStringEncodedLen(e.key)), 1)
+				need = saturatedBytes(need, scalarJSONEncodedLen(r.Values[e.val]))
+			}
+			if err := reserveScalarArena(intermediate, intermediateCharge, arena, need, "scalar json_build_object workspace"); err != nil {
+				return ScalarValue{}, err
+			}
+			growScalarArena(arena, int(need))
+			start := len(*arena)
+			*arena = append(*arena, '{')
+			for i, e := range entries {
+				if i > 0 {
+					*arena = append(*arena, ',')
+				}
+				*arena = appendJSONString(*arena, e.key)
+				*arena = append(*arena, ':')
+				*arena = appendScalarJSON(*arena, r.Values[e.val])
+			}
+			*arena = append(*arena, '}')
+			return arenaJSONValue(arena, start), nil
+		}
 		var keyStack [16]string
 		var keys []string
 		if nPairs <= len(keyStack) {
@@ -90,26 +168,17 @@ func (r *State) evalJSONNonStrictFunc(
 			keys = make([]string, nPairs)
 		}
 		for i := range nPairs {
-			k, err := r.scalarJSONObjectKey(name, r.Values[argIdx[i*2]], dedup, arena, intermediate, intermediateCharge)
+			k, err := r.scalarJSONObjectKey(name, r.Values[argIdx[i*2]], false, arena, intermediate, intermediateCharge)
 			if err != nil {
 				return ScalarValue{}, err
 			}
 			keys[i] = k
 		}
-		var dupMask uint64
 		var need int64 = 2
-		wroteCount := false
 		for i := range nPairs {
-			if dedup && jsonObjectKeyDup(keys, i) {
-				if i < 64 {
-					dupMask |= uint64(1) << uint(i)
-				}
-				continue
-			}
-			if wroteCount {
+			if i > 0 {
 				need = saturatedBytes(need, 1)
 			}
-			wroteCount = true
 			need = saturatedBytes(saturatedBytes(need, jsonStringEncodedLen(keys[i])), 1)
 			need = saturatedBytes(need, scalarJSONEncodedLen(r.Values[argIdx[i*2+1]]))
 		}
@@ -119,15 +188,10 @@ func (r *State) evalJSONNonStrictFunc(
 		growScalarArena(arena, int(need))
 		start := len(*arena)
 		*arena = append(*arena, '{')
-		wrote := false
 		for i := range nPairs {
-			if dedup && ((i < 64 && dupMask&(uint64(1)<<uint(i)) != 0) || (i >= 64 && jsonObjectKeyDup(keys, i))) {
-				continue
-			}
-			if wrote {
+			if i > 0 {
 				*arena = append(*arena, ',')
 			}
-			wrote = true
 			*arena = appendJSONString(*arena, keys[i])
 			*arena = append(*arena, ':')
 			*arena = appendScalarJSON(*arena, r.Values[argIdx[i*2+1]])
@@ -362,15 +426,6 @@ func (r *State) evalJSONFunc(
 	default:
 		return r.evalExtOrCustomFunc(name, argIdx, arena)
 	}
-}
-
-func jsonObjectKeyDup(keys []string, i int) bool {
-	for j := i + 1; j < len(keys); j++ {
-		if keys[j] == keys[i] {
-			return true
-		}
-	}
-	return false
 }
 
 func jsonPrettyUpperBound(raw []byte) int64 {

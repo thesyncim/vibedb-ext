@@ -82,6 +82,9 @@ func compareJSONObjectRaw(a, b []byte) (int, bool) {
 		return 1, true
 	}
 	for i := range ma {
+		if c := cmp.Compare(len(ma[i].keyBuf), len(mb[i].keyBuf)); c != 0 {
+			return c, true
+		}
 		if c := cmp.Compare(ma[i].keyBuf, mb[i].keyBuf); c != 0 {
 			return c, true
 		}
@@ -130,8 +133,12 @@ func collectJSONObjectMembers(raw []byte, dst []jsonMemberSpan) ([]jsonMemberSpa
 	if len(members) <= 1 {
 		return members, true
 	}
-	// Stable sort by decoded key, then collapse duplicates keeping last-wins.
+	// Stable sort by PostgreSQL canonical jsonb key order (length ascending,
+	// then lexicographic bytes), then collapse duplicates keeping last-wins.
 	slices.SortStableFunc(members, func(x, y jsonMemberSpan) int {
+		if c := cmp.Compare(len(x.keyBuf), len(y.keyBuf)); c != 0 {
+			return c
+		}
 		return cmp.Compare(x.keyBuf, y.keyBuf)
 	})
 	out := 0

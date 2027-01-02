@@ -976,3 +976,57 @@ func TestEvalScalarContains(t *testing.T) {
 		}
 	})
 }
+
+func TestJSONBBuildObjectCanonicalKeyOrder(t *testing.T) {
+	var st State
+	var arena []byte
+	var charge int64
+	call := func(name string, args ...ScalarValue) string {
+		t.Helper()
+		arena = arena[:0]
+		st.Values = args
+		idx := make([]int32, len(args))
+		for i := range args {
+			idx[i] = int32(i)
+		}
+		got, err := st.evalJSONNonStrictFunc(name, idx, len(idx), &arena, nil, &charge)
+		if err != nil {
+			t.Fatalf("%s error: %v", name, err)
+		}
+		return string(got.Value.Raw)
+	}
+	s := func(v string) ScalarValue { return ScalarValue{Value: Scalar{Kind: KindString, SVal: v}} }
+	n := func(v int64) ScalarValue { return ScalarValue{Value: Scalar{Kind: KindNumber, IsInt: true, IVal: v}} }
+
+	if got := call("jsonb_build_object", s("kind"), s("buy"), s("cnt"), n(1)); got != `{"cnt":1,"kind":"buy"}` {
+		t.Fatalf("jsonb_build_object kind/cnt = %s, want {\"cnt\":1,\"kind\":\"buy\"}", got)
+	}
+	if got := call("jsonb_build_object", s("a"), n(1), s("b"), n(2), s("a"), n(3)); got != `{"a":3,"b":2}` {
+		t.Fatalf("jsonb_build_object dup keys = %s, want {\"a\":3,\"b\":2}", got)
+	}
+	if got := call("jsonb_build_object", s("zz"), n(1), s("a"), n(2), s("bb"), n(3), s("c"), n(4)); got != `{"a":2,"c":4,"bb":3,"zz":1}` {
+		t.Fatalf("jsonb_build_object len+lex = %s, want {\"a\":2,\"c\":4,\"bb\":3,\"zz\":1}", got)
+	}
+	if got := call("json_build_object", s("kind"), s("buy"), s("cnt"), n(1)); got != `{"kind":"buy","cnt":1}` {
+		t.Fatalf("json_build_object must preserve insertion order, got %s", got)
+	}
+	if got := string(AppendCanonicalJSONB(nil, []byte(`{"zz":1,"a":2,"bb":3,"c":4,"a":9}`))); got != `{"a":9,"c":4,"bb":3,"zz":1}` {
+		t.Fatalf("AppendCanonicalJSONB len+lex = %s, want {\"a\":9,\"c\":4,\"bb\":3,\"zz\":1}", got)
+	}
+
+	// Warm zero-alloc check for jsonb_build_object with <= 16 pairs.
+	st.Values = []ScalarValue{s("kind"), s("buy"), s("cnt"), n(1)}
+	argIdx := []int32{0, 1, 2, 3}
+	if _, err := st.evalJSONNonStrictFunc("jsonb_build_object", argIdx, 4, &arena, nil, &charge); err != nil {
+		t.Fatal(err)
+	}
+	allocs := testing.AllocsPerRun(200, func() {
+		arena = arena[:0]
+		if _, err := st.evalJSONNonStrictFunc("jsonb_build_object", argIdx, 4, &arena, nil, &charge); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("warm jsonb_build_object allocs = %.2f, want 0", allocs)
+	}
+}
