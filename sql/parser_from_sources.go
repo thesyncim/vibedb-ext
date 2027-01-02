@@ -423,9 +423,16 @@ func (p *Parser) parseGenerateSeriesTableRef(ref TableRef, pos int) (TableRef, e
 // parseScalarFuncTableRef lowers FROM parse_ident(...) [AS alias] into a
 // single-row derived SELECT whose lone output column carries the function result.
 func (p *Parser) parseScalarFuncTableRef(fnName string, ref TableRef, pos int) (TableRef, error) {
+	paramsBefore := p.params
+	p.params = 0
 	expr, err := p.parseBuiltinScalarFunc(fnName, scalarSelect)
+	subParams := p.params
+	p.params = paramsBefore
 	if err != nil {
 		return ref, err
+	}
+	if paramsBefore+subParams > maxParams {
+		return ref, p.errfAt(pos, "a statement may hold at most %d placeholders", maxParams)
 	}
 	alias, err := p.parseTableAlias()
 	if err != nil {
@@ -440,7 +447,8 @@ func (p *Parser) parseScalarFuncTableRef(fnName string, ref TableRef, pos int) (
 	cols[0] = ResultColumn{Alias: alias, Scalar: expr, Pos: pos}
 	outputs[0] = SetOutputColumn{Name: alias, Pos: pos}
 	query := state.firsts.one()
-	*query = SelectStmt{Columns: cols}
+	*query = SelectStmt{Columns: cols, ParamBase: paramsBefore, Params: subParams}
+	p.params += subParams
 	ref.Kind = RelationDerived
 	ref.Query = query
 	ref.Alias = alias
