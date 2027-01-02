@@ -215,6 +215,11 @@ func (r *State) evalBinaryNode(
 		}
 		return ScalarValue{}, fmt.Errorf("%w: @@ requires Host", ErrScalarType)
 	case sqlast.ScalarOverlaps:
+		if r.Host != nil {
+			if out, ok, err := r.Host.EvalBinaryExt(r, node, left, right, arena); ok {
+				return out, err
+			}
+		}
 		return r.evalScalarOverlaps(left, right)
 	case sqlast.ScalarContains:
 		if r.Host != nil {
