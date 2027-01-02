@@ -214,6 +214,18 @@ func (c *exprChecker) scalar(expr *ScalarExpr) error {
 			return nil
 		}
 	case exprWalkJoin:
+		if expr.Kind == ScalarSubquery {
+			sub := expr.Subquery()
+			if sub != nil && sub.Correlation != nil {
+				for i := range sub.Correlation.Bindings {
+					b := &sub.Correlation.Bindings[i]
+					if b.Depth == 1 && b.Source > c.limit {
+						return c.p.errfAt(b.Pos, "ON references %q, which this statement joins later", c.p.out.From[b.Source].Alias)
+					}
+				}
+			}
+			return nil
+		}
 		if expr.Path != nil && !c.p.isCorrelationReference(expr.Path) && expr.Path.Source > c.limit {
 			return c.p.errfAt(expr.Path.Pos, "ON references %q, which this statement joins later", c.p.out.From[expr.Path.Source].Alias)
 		}

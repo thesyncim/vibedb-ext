@@ -229,6 +229,8 @@ func (p *Parser) parsePrimary(ctx exprContext) (*Expr, error) {
 			var err error
 			if p.inSelectList {
 				sub, err = p.parseDeferredSelectScalarSubquery(openPos, false)
+			} else if ctx == ctxJoin {
+				sub, err = p.parseJoinOnScalarSubquery()
 			} else {
 				sub, err = p.parsePredicateSubquery(false)
 			}
@@ -827,14 +829,23 @@ func (p *Parser) parseLeafTail(
 		subqueryPos := p.tok.pos
 		p.advance()
 		if p.atKeyword(kwSelect) || p.atKeyword(kwWith) {
-			sub, err := p.parsePredicateSubquery(false)
+			var (
+				sub *SelectStmt
+				err error
+			)
+			if ctx == ctxJoin {
+				sub, err = p.parseJoinOnScalarSubquery()
+			} else {
+				sub, err = p.parsePredicateSubquery(false)
+			}
 			if err != nil {
 				return nil, err
 			}
 			if ctx == ctxJoin {
-				return nil, newFeatureNotSupportedError(
-					p.lx.src, subqueryPos, joinOnPredicateSubqueryUnsupported,
-				)
+				if err := p.validateScalarSubqueryColumns(sub, subqueryPos); err != nil {
+					return nil, err
+				}
+				return p.compareWithScalarRight(op, agg, path, p.newScalarSubquery(sub, subqueryPos), operatorPos, pos), nil
 			}
 			e := p.exprs.one()
 			*e = Expr{
