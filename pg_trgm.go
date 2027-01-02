@@ -2,6 +2,7 @@ package ext
 
 import (
 	"bytes"
+	"hash/crc32"
 	"math"
 	"slices"
 	"sync"
@@ -36,35 +37,32 @@ var asciiAlnumLower = [256]byte{
 
 type runeTrigram [3]rune
 
-func cmpRuneTrigram(a, b runeTrigram) int {
-	if a[0] != b[0] {
-		if a[0] < b[0] {
+type showTrgmEntry struct {
+	key    [3]byte
+	hashed bool
+}
+
+func cmpShowTrgmEntry(a, b showTrgmEntry) int {
+	for i := 0; i < 3; i++ {
+		da, db := int8(a.key[i]), int8(b.key[i])
+		if da < db {
 			return -1
 		}
-		return 1
-	}
-	if a[1] != b[1] {
-		if a[1] < b[1] {
-			return -1
+		if da > db {
+			return 1
 		}
-		return 1
-	}
-	if a[2] < b[2] {
-		return -1
-	}
-	if a[2] > b[2] {
-		return 1
 	}
 	return 0
 }
 
 type trgmScratch struct {
-	ws      trgm.WordScratch
-	a       []uint32
-	b       []uint32
-	ra      []runeTrigram
-	word    []rune
-	matched []bool
+	ws          trgm.WordScratch
+	a           []uint32
+	b           []uint32
+	ra          []runeTrigram
+	showEntries []showTrgmEntry
+	word        []rune
+	matched     []bool
 }
 
 // trgmScratchPool uses memlife.Pool (bounded retention cap, no raw sync.Pool)
@@ -80,6 +78,7 @@ func (sc *trgmScratch) resetForPool() bool {
 	sc.a = memlife.ReuseCap(sc.a, trgmMaxPooledCap)
 	sc.b = memlife.ReuseCap(sc.b, trgmMaxPooledCap)
 	sc.ra = memlife.ReuseCap(sc.ra, trgmMaxPooledCap)
+	sc.showEntries = memlife.ReuseCap(sc.showEntries, trgmMaxPooledCap)
 	sc.word = memlife.ReuseCap(sc.word, trgmMaxPooledCap)
 	sc.matched = memlife.ReuseCap(sc.matched, trgmMaxPooledCap)
 	return true
@@ -379,21 +378,6 @@ func extractUnicodeTrigrams(dst []runeTrigram, wordBuf []rune, s []byte) ([]rune
 	return dst, wordBuf
 }
 
-func sortAndDedupRuneTrigrams(s []runeTrigram) []runeTrigram {
-	if len(s) <= 1 {
-		return s
-	}
-	slices.SortFunc(s, cmpRuneTrigram)
-	w := 1
-	for i := 1; i < len(s); i++ {
-		if s[i] != s[w-1] {
-			s[w] = s[i]
-			w++
-		}
-	}
-	return s[:w]
-}
-
 // Similarity returns PostgreSQL pg_trgm trigram Jaccard similarity in [0, 1]
 // with float32 division precision matching upstream pg_trgm.
 // Uses stack arrays for ASCII strings <= 256 bytes (0 B/op, 0 allocs/op) and
@@ -468,9 +452,23 @@ func StrictWordSimilarity(query, text []byte) float64 {
 	return float64(sim)
 }
 
-// AppendShowTrgm appends show_trgm(s) formatted as a text array
-// (`{"  c"," ca","at ","cat"}`) directly into dst with 0 B/op, 0 allocs/op on
-// ASCII strings <= 256 bytes.
+const hexDigitsLower = "0123456789abcdef"
+
+// pgLegacyCRC32 matches PostgreSQL's COMP_LEGACY_CRC32 (used by pg_trgm's
+// compact_trigram to hash multibyte trigrams): MSB-first shift with the IEEE
+// reflected table, init 0xFFFFFFFF, final XOR 0xFFFFFFFF.
+func pgLegacyCRC32(b []byte) uint32 {
+	crc := uint32(0xFFFFFFFF)
+	for _, x := range b {
+		crc = (crc << 8) ^ crc32.IEEETable[((crc>>24)^uint32(x))&0xFF]
+	}
+	return crc ^ 0xFFFFFFFF
+}
+
+// AppendShowTrgm appends show_trgm(s) formatted as a PostgreSQL 18.6 text array
+// (`{"  c"," ca","at ",cat}` for ASCII; multibyte trigrams hashed with PG's
+// legacy CRC32 as `0x%06x` and sorted by signed char) directly into dst with
+// 0 B/op, 0 allocs/op on ASCII strings <= 256 bytes.
 func AppendShowTrgm(dst, s []byte) []byte {
 	dst = append(dst, '{')
 	if len(s) <= trgmStackInputLimit && isAllASCII(s) {
@@ -480,25 +478,64 @@ func AppendShowTrgm(dst, s []byte) []byte {
 			if i > 0 {
 				dst = append(dst, ',')
 			}
-			dst = append(dst, '"', byte(g>>16), byte(g>>8), byte(g), '"')
+			b0, b1, b2 := byte(g>>16), byte(g>>8), byte(g)
+			if b0 == ' ' || b1 == ' ' || b2 == ' ' {
+				dst = append(dst, '"', b0, b1, b2, '"')
+			} else {
+				dst = append(dst, b0, b1, b2)
+			}
 		}
 		return append(dst, '}')
 	}
 
 	sc := trgmScratchPool.Get()
 	sc.ra, sc.word = extractUnicodeTrigrams(sc.ra[:0], sc.word[:0], s)
-	ts := sortAndDedupRuneTrigrams(sc.ra)
-	var enc [utf8.UTFMax]byte
-	for i, g := range ts {
+	sc.showEntries = sc.showEntries[:0]
+	var enc [3 * utf8.UTFMax]byte
+	for _, g := range sc.ra {
+		n := 0
+		for k := 0; k < 3; k++ {
+			n += utf8.EncodeRune(enc[n:], g[k])
+		}
+		if n == 3 {
+			sc.showEntries = append(sc.showEntries, showTrgmEntry{
+				key: [3]byte{enc[0], enc[1], enc[2]},
+			})
+		} else {
+			c := pgLegacyCRC32(enc[:n])
+			sc.showEntries = append(sc.showEntries, showTrgmEntry{
+				key:    [3]byte{byte(c), byte(c >> 8), byte(c >> 16)},
+				hashed: true,
+			})
+		}
+	}
+	entries := sc.showEntries
+	if len(entries) > 1 {
+		slices.SortFunc(entries, cmpShowTrgmEntry)
+		w := 1
+		for i := 1; i < len(entries); i++ {
+			if entries[i].key != entries[w-1].key {
+				entries[w] = entries[i]
+				w++
+			}
+		}
+		entries = entries[:w]
+	}
+	for i, e := range entries {
 		if i > 0 {
 			dst = append(dst, ',')
 		}
-		dst = append(dst, '"')
-		for k := 0; k < 3; k++ {
-			n := utf8.EncodeRune(enc[:], g[k])
-			dst = append(dst, enc[:n]...)
+		if e.hashed {
+			dst = append(dst, '0', 'x',
+				hexDigitsLower[e.key[0]>>4], hexDigitsLower[e.key[0]&0xF],
+				hexDigitsLower[e.key[1]>>4], hexDigitsLower[e.key[1]&0xF],
+				hexDigitsLower[e.key[2]>>4], hexDigitsLower[e.key[2]&0xF],
+			)
+		} else if e.key[0] == ' ' || e.key[1] == ' ' || e.key[2] == ' ' {
+			dst = append(dst, '"', e.key[0], e.key[1], e.key[2], '"')
+		} else {
+			dst = append(dst, e.key[0], e.key[1], e.key[2])
 		}
-		dst = append(dst, '"')
 	}
 	trgmScratchPool.Put(sc)
 	return append(dst, '}')

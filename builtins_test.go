@@ -267,9 +267,9 @@ func TestPGTrgm(t *testing.T) {
 	m := enableAllBuiltins(t)
 	buf := make([]byte, 0, 256)
 
-	// show_trgm matches PostgreSQL pg_trgm exactly.
+	// show_trgm matches PostgreSQL 18.6 pg_trgm exactly.
 	out, _, _, err := m.EvalScalar("show_trgm", buf[:0], []Arg{TextArg([]byte("cat"))})
-	if err != nil || string(out) != `{"  c"," ca","at ","cat"}` {
+	if err != nil || string(out) != `{"  c"," ca","at ",cat}` {
 		t.Fatalf("show_trgm('cat') = %q (err=%v)", out, err)
 	}
 	out, _, _, err = m.EvalScalar("show_trgm", buf[:0], []Arg{TextArg([]byte("a"))})
