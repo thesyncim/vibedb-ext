@@ -622,12 +622,16 @@ func (p *Parser) parseDerivedTableRef(
 		return ref, p.errHere("a derived table requires a non-empty alias, written AS alias or directly after ')'")
 	}
 	if p.tok.kind == tokLParen {
+		pos := p.tok.pos
 		aliases, err := p.parseDerivedColumnAliases(query)
 		if err != nil {
 			return ref, err
 		}
 		ref.ColumnAliases = aliases
 		ref.ColumnAliasCount = len(aliases)
+		if len(aliases) != 0 {
+			ref.ColumnAliasPos = pos
+		}
 	}
 	ref.Kind = RelationDerived
 	ref.Query = query
@@ -833,6 +837,7 @@ func (p *Parser) parseTableColumnAliases(ref *TableRef) error {
 			copy(out, names)
 			ref.ColumnAliases = out
 			ref.ColumnAliasCount = len(out)
+			ref.ColumnAliasPos = pos
 			return nil
 		}
 		if p.tok.kind != tokComma {

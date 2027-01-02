@@ -13,14 +13,20 @@ import (
 )
 
 func TestCheckColumnarPlan(t *testing.T) {
-	if err := checkColumnarPlan([]byte(`{"plan":{"access_path": "columnar_scan", "table":"items"}}`)); err != nil {
+	const scan = `{"Relation Name":"items","Access Path":"columnar_scan"}`
+	const probe = `[{"Plan":{"Node Type":"Aggregate","Plans":[` + scan + `]}}]`
+	if err := checkColumnarPlan([]byte(probe)); err != nil {
 		t.Fatal(err)
 	}
 	for _, raw := range []string{
-		`{"plan":{"access_path":"index_scan","table":"columnar_scan"}}`,
-		`{"plan":{"children":[{"access_path":"columnar_scan"}]}}`,
-		`{"plan":{}}`,
-		`{"plan":`,
+		strings.Replace(probe, "items", "orders", 1),
+		strings.Replace(probe, "columnar_scan", "full-scan", 1),
+		strings.Replace(probe, "Aggregate", "Append", 1),
+		strings.Replace(probe, scan, scan+","+scan, 1),
+		`[{"Plan":{"Node Type":"Aggregate","Access Path":"columnar_scan","Plans":[]}}]`,
+		`{"plan":{"access_path":"columnar_scan"}}`,
+		`[]`,
+		`[{"Plan":`,
 	} {
 		if err := checkColumnarPlan([]byte(raw)); err == nil {
 			t.Errorf("accepted invalid columnar plan %s", raw)

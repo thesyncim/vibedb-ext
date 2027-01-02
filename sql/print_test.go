@@ -22,7 +22,7 @@ import (
 var printIgnored = map[string]bool{
 	"Pos": true, "End": true, "EndPos": true, "NamePos": true,
 	"PartitionPos": true, "OrderPos": true, "ExclusionPos": true,
-	"ColumnPos": true, "HintPos": true, "TargetPos": true,
+	"ColumnAliasPos": true, "ColumnPos": true, "HintPos": true, "TargetPos": true,
 	"DefinitionPos": true, "MutationStart": true, "MutationEnd": true,
 }
 

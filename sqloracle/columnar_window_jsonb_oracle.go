@@ -383,16 +383,26 @@ func (g *colOracleGen) genQuery(idx int) (query string, ordered bool) {
 }
 
 func checkColumnarPlan(raw []byte) error {
-	var explain struct {
+	var explain []struct {
 		Plan struct {
-			AccessPath string `json:"access_path"`
-		} `json:"plan"`
+			NodeType string `json:"Node Type"`
+			Plans    []struct {
+				Relation   string `json:"Relation Name"`
+				AccessPath string `json:"Access Path"`
+			} `json:"Plans"`
+		} `json:"Plan"`
 	}
 	if err := json.Unmarshal(raw, &explain); err != nil {
 		return fmt.Errorf("invalid EXPLAIN result: %w", err)
 	}
-	if explain.Plan.AccessPath != "columnar_scan" {
-		return fmt.Errorf("expected columnar_scan in plan.access_path, got %q: %s", explain.Plan.AccessPath, raw)
+	// The probe has one ungrouped aggregate over one table. Validate its
+	// input, so an unrelated node cannot satisfy the access path check.
+	if len(explain) != 1 || explain[0].Plan.NodeType != "Aggregate" || len(explain[0].Plan.Plans) != 1 {
+		return fmt.Errorf("expected a single aggregate with one scan input: %s", raw)
+	}
+	scan := explain[0].Plan.Plans[0]
+	if scan.Relation != "items" || scan.AccessPath != "columnar_scan" {
+		return fmt.Errorf("expected columnar_scan on items, got %q on %q: %s", scan.AccessPath, scan.Relation, raw)
 	}
 	return nil
 }
@@ -574,7 +584,7 @@ func RunColumnarVsDocumentSeed(docDB, colDB, idxDB *stdsql.DB, seed uint64, numQ
 	}
 
 	var colExplain []byte
-	if err := colDB.QueryRow(`EXPLAIN SELECT SUM(val), COUNT(*) FROM items WHERE status = 1`).Scan(&colExplain); err != nil {
+	if err := colDB.QueryRow(`EXPLAIN (FORMAT JSON) SELECT SUM(val), COUNT(*) FROM items WHERE status = 1`).Scan(&colExplain); err != nil {
 		return fmt.Errorf("seed=0x%016x colDB EXPLAIN failed: %w", seed, err)
 	}
 	if err := checkColumnarPlan(colExplain); err != nil {
