@@ -360,16 +360,108 @@ func (p *Parser) resolvePaths() error {
 	return p.resolveDeferredSelectSubqueries()
 }
 
-// lookupDeclared answers whether ref declares the top-level column name. Only
-// a physical table can bind strictly; the reserved document and key names
-// always bind.
+// lookupDeclared answers whether ref declares the top-level column name.
+// Physical tables consult the catalog; CTEs consult their explicit alias list
+// or statically named output columns when known; the reserved document and key
+// names always bind.
 func (p *Parser) lookupDeclared(ref *TableRef, name string) (ColumnDeclaration, error) {
-	if p.binding.catalog == nil || ref == nil || ref.Kind != RelationTable ||
-		ref.UnresolvedCTE.Kind != CTEReferenceNone ||
+	if p.binding.catalog == nil || ref == nil ||
 		name == DocumentColumn || name == "$key" {
 		return ColumnUnchecked, nil
 	}
+	if ref.Kind == RelationCTE {
+		return p.lookupCTEDeclared(ref, name), nil
+	}
+	if ref.Kind != RelationTable || ref.UnresolvedCTE.Kind != CTEReferenceNone {
+		return ColumnUnchecked, nil
+	}
 	return p.binding.catalog.LookupColumn(p.binding.ctx, ref.Name, name)
+}
+
+func (scope *cteScope) lookupByQuery(query *SelectStmt) *CommonTableExpr {
+	for ; scope != nil; scope = scope.outer {
+		for i := len(scope.defs) - 1; i >= 0; i-- {
+			if scope.defs[i].Query == query {
+				return &scope.defs[i]
+			}
+		}
+	}
+	return nil
+}
+
+func (p *Parser) lookupCTEDefinition(ref *TableRef) *CommonTableExpr {
+	if ref == nil || ref.Kind != RelationCTE || ref.Query == nil {
+		return nil
+	}
+	if def := p.activeCTEs.lookupByQuery(ref.Query); def != nil {
+		return def
+	}
+	if p.correlation != nil {
+		for scope := p.correlation.outerRanges; scope != nil; scope = scope.outer {
+			if scope.parser != nil {
+				if def := scope.parser.activeCTEs.lookupByQuery(ref.Query); def != nil {
+					return def
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// lookupCTEDeclared answers whether a RelationCTE exposes the top-level column
+// name. Explicit FROM and CTE column alias lists override output positions.
+// Any wildcard, deferred arity, missing definition, or unnamed expression
+// column leaves unmatched names ColumnUnchecked so opaque projections stay safe.
+func (p *Parser) lookupCTEDeclared(ref *TableRef, name string) ColumnDeclaration {
+	query := ref.Query
+	if query == nil {
+		return ColumnUnchecked
+	}
+	def := p.lookupCTEDefinition(ref)
+	if def == nil {
+		return ColumnUnchecked
+	}
+	leaf := query.outputLeaf()
+	if leaf == nil {
+		return ColumnUnchecked
+	}
+	opaque := (query.Set != nil && query.Set.ArityDeferred) ||
+		def.ColumnArityDeferred ||
+		len(leaf.Columns) == 0
+	if !opaque && len(ref.ColumnAliases) > len(leaf.Columns) {
+		return ColumnUnchecked
+	}
+	n := max(len(leaf.Columns), len(def.Columns), len(ref.ColumnAliases))
+	for i := range n {
+		var colName string
+		switch {
+		case i < len(ref.ColumnAliases):
+			colName = ref.ColumnAliases[i]
+		case i < len(def.Columns):
+			colName = def.Columns[i]
+		case i < len(leaf.Columns):
+			col := &leaf.Columns[i]
+			if col.isStar() {
+				opaque = true
+				continue
+			}
+			colName = col.OutputName()
+		default:
+			opaque = true
+			continue
+		}
+		if colName == "" {
+			opaque = true
+			continue
+		}
+		if colName == name {
+			return ColumnDeclared
+		}
+	}
+	if opaque {
+		return ColumnUnchecked
+	}
+	return ColumnUndeclared
 }
 
 // checkBoundPath rejects a path that a range variable bound to a relation
