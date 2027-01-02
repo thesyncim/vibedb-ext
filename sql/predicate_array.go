@@ -234,11 +234,31 @@ func (p *Parser) newArrayQuantExpr(q arrayQuantifier) *Expr {
 func (p *Parser) parseArrayQuantTail(ctx scalarExprContext, q arrayQuantifier, opPos int) (*Expr, error) {
 	q.all = tokenTextEqual(p.tok, "ALL")
 	p.advance() // ANY / SOME / ALL
+	openPos := p.tok.pos
 	if err := p.expect(tokLParen, "'(' after ANY/ALL"); err != nil {
 		return nil, err
 	}
-	if p.atKeyword(kwSelect) || p.atKeyword(kwWith) {
-		return nil, newFeatureNotSupportedError(p.lx.src, opPos, "quantified subqueries in ANY/ALL(SELECT ...) are not supported yet")
+	if p.atSubqueryStart() {
+		var sub *SelectStmt
+		var err error
+		if p.inSelectList {
+			sub, err = p.parseDeferredSelectScalarSubquery(openPos, false)
+		} else {
+			sub, err = p.parsePredicateSubqueryAllowValues(false)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if ctx == scalarJoin {
+			return nil, newFeatureNotSupportedError(
+				p.lx.src, opPos, joinOnPredicateSubqueryUnsupported,
+			)
+		}
+		e := p.newArrayQuantExpr(q)
+		e.Agg, e.Path = q.agg, q.path
+		e.ScalarLeft, e.Subquery = q.scalar, sub
+		e.Value = Operand{Pos: opPos}
+		return e, nil
 	}
 	if p.tok.kind == tokIdent && tokenTextEqual(p.tok, "ARRAY") {
 		p.advance()

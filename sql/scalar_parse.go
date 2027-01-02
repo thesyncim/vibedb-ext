@@ -311,6 +311,7 @@ func (p *Parser) atFloatCastCall() bool {
 func scalarContinues(tok token) bool {
 	switch tok.kind {
 	case tokPlus, tokMinus, tokStar, tokSlash, tokPercent, tokConcat, tokDoubleColon, tokJSONArrow, tokJSONText,
+		tokJSONHashArrow, tokJSONHashText,
 		tokVecCosineDist, tokVecL2Dist, tokVecInnerProduct, tokLBracket, tokLShift, tokRShift,
 		tokBitAnd, tokBitOr, tokBitXor:
 		return true
@@ -450,6 +451,13 @@ func (p *Parser) parseScalarBinary(
 		return nil, err
 	}
 	for {
+		if p.tok.kind == tokJSONHashArrow || p.tok.kind == tokJSONHashText {
+			left, err = p.parseJSONHashPath(left, ctx)
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if p.tok.kind == tokJSONText || p.tok.kind == tokJSONArrow {
 			isText := p.tok.kind == tokJSONText
 			if isText && left.Kind == ScalarPath && left.Path != nil {

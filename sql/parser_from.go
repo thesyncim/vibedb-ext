@@ -256,14 +256,33 @@ func (p *Parser) parseTableRef(join JoinKind) (TableRef, error) {
 			)
 		}
 		p.advance()
-		if p.tok.kind == tokIdent && tokenTextEqual(p.tok, "UNNEST") {
-			head := p.tok
-			p.advance()
-			if p.tok.kind != tokLParen {
-				return ref, p.errHere("expected '(' after LATERAL UNNEST")
+		if p.tok.kind == tokIdent {
+			if tokenTextEqual(p.tok, "UNNEST") {
+				peek := p.lx
+				if peek.next().kind != tokLParen {
+					p.advance()
+					return ref, p.errHere("expected '(' after LATERAL UNNEST")
+				}
 			}
-			ref.Pos = head.pos
-			return p.parseUnnestTableRef(ref, head.pos)
+			ref.Pos = p.tok.pos
+			if out, ok, err := p.tryParseTableFuncRef(ref, p.tok); ok || err != nil {
+				return out, err
+			}
+			if equalFoldASCII(p.tok.text, "pg_catalog") {
+				savedLx, savedTok := p.lx, p.tok
+				p.advance()
+				if p.tok.kind == tokDot {
+					p.advance()
+					if p.tok.kind == tokIdent {
+						ref.Pos = p.tok.pos
+						if out, ok, err := p.tryParseTableFuncRef(ref, p.tok); ok || err != nil {
+							return out, err
+						}
+					}
+				}
+				p.lx, p.tok = savedLx, savedTok
+				ref.Pos = lateralPos
+			}
 		}
 		if p.tok.kind != tokLParen {
 			return ref, p.errHere(
@@ -372,7 +391,13 @@ func (p *Parser) parseTableRef(join JoinKind) (TableRef, error) {
 }
 
 func (p *Parser) tryParseTableFuncRef(ref TableRef, head token) (TableRef, bool, error) {
-	if !tokenTextEqual(head, "UNNEST") && !tokenTextEqual(head, "GENERATE_SERIES") && !tokenTextEqual(head, "PARSE_IDENT") {
+	if !tokenTextEqual(head, "UNNEST") &&
+		!tokenTextEqual(head, "GENERATE_SERIES") &&
+		!tokenTextEqual(head, "PARSE_IDENT") &&
+		!tokenTextEqual(head, "JSONB_ARRAY_ELEMENTS") &&
+		!tokenTextEqual(head, "JSON_ARRAY_ELEMENTS") &&
+		!tokenTextEqual(head, "JSONB_ARRAY_ELEMENTS_TEXT") &&
+		!tokenTextEqual(head, "JSON_ARRAY_ELEMENTS_TEXT") {
 		return ref, false, nil
 	}
 	peek := p.lx
@@ -395,6 +420,22 @@ func (p *Parser) tryParseTableFuncRef(ref TableRef, head token) (TableRef, bool,
 		return out, true, err
 	case tokenTextEqual(head, "PARSE_IDENT"):
 		out, err := p.parseScalarFuncTableRef("parse_ident", ref, ref.Pos)
+		return out, true, err
+	case tokenTextEqual(head, "JSONB_ARRAY_ELEMENTS"):
+		p.advance()
+		out, err := p.parseJSONArrayElementsRef(TableFunctionJSONArrayElements, "jsonb_array_elements", ref, ref.Pos)
+		return out, true, err
+	case tokenTextEqual(head, "JSON_ARRAY_ELEMENTS"):
+		p.advance()
+		out, err := p.parseJSONArrayElementsRef(TableFunctionJSONArrayElements, "json_array_elements", ref, ref.Pos)
+		return out, true, err
+	case tokenTextEqual(head, "JSONB_ARRAY_ELEMENTS_TEXT"):
+		p.advance()
+		out, err := p.parseJSONArrayElementsRef(TableFunctionJSONArrayElementsText, "jsonb_array_elements_text", ref, ref.Pos)
+		return out, true, err
+	case tokenTextEqual(head, "JSON_ARRAY_ELEMENTS_TEXT"):
+		p.advance()
+		out, err := p.parseJSONArrayElementsRef(TableFunctionJSONArrayElementsText, "json_array_elements_text", ref, ref.Pos)
 		return out, true, err
 	}
 	return ref, false, nil

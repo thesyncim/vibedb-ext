@@ -275,3 +275,206 @@ func (e *Expr) lowerTextPathEquality() {
 	*e = Expr{Kind: ExprCompare, Op: OpEq, Column: -1,
 		Path: left.Left.Path, Value: right.Value, Pos: e.Pos}
 }
+
+// parseJSONHashPath lowers PostgreSQL's `#>` and `#>>` JSON path operators into
+// jsonb_extract_path / jsonb_extract_path_text scalar calls. Both array text
+// literals (`'{a,b}'[::text[]]`) and `ARRAY[...][::text[]]` constructors are
+// accepted.
+func (p *Parser) parseJSONHashPath(left *ScalarExpr, ctx scalarExprContext) (*ScalarExpr, error) {
+	isText := p.tok.kind == tokJSONHashText
+	pos := p.tok.pos
+	if left.Kind != ScalarPath && !isJSONScalarExpr(left) {
+		op := "#>"
+		if isText {
+			op = "#>>"
+		}
+		return nil, newFeatureNotSupportedError(p.lx.src, pos,
+			"JSON "+op+" requires a stored JSON path or json/jsonb expression")
+	}
+	p.advance() // #> or #>>
+
+	var buf [16]*ScalarExpr
+	elems := buf[:0]
+	switch {
+	case p.tok.kind == tokString:
+		raw := p.internToken(p.tok)
+		strPos := p.tok.pos
+		p.advance()
+		if err := p.consumeOptionalArrayTypeCast(); err != nil {
+			return nil, err
+		}
+		var err error
+		elems, err = p.parsePGArrayPathElements(raw, strPos, elems)
+		if err != nil {
+			return nil, err
+		}
+	case p.atArrayConstructor():
+		p.advance() // ARRAY
+		if err := p.expect(tokLBracket, "'[' after ARRAY"); err != nil {
+			return nil, err
+		}
+		if p.tok.kind != tokRBracket {
+			for count := 1; ; count++ {
+				if count > maxClauseItems {
+					return nil, p.errfHere("an ARRAY[...] literal may hold at most %d items", maxClauseItems)
+				}
+				el, err := p.parseScalarExpression(ctx)
+				if err != nil {
+					return nil, err
+				}
+				elems = append(elems, el)
+				if p.tok.kind != tokComma {
+					break
+				}
+				p.advance()
+			}
+		}
+		if err := p.expect(tokRBracket, "']' after ARRAY[...]"); err != nil {
+			return nil, err
+		}
+		if err := p.consumeOptionalArrayTypeCast(); err != nil {
+			return nil, err
+		}
+	default:
+		op := "#>"
+		if isText {
+			op = "#>>"
+		}
+		return nil, newFeatureNotSupportedError(p.lx.src, p.tok.pos,
+			"JSON "+op+" requires a constant '{...}' text array literal or ARRAY[...] path")
+	}
+
+	fnName := "jsonb_extract_path"
+	if isText {
+		fnName = "jsonb_extract_path_text"
+	}
+	node := p.newScalar(ScalarFunc, pos)
+	node.Value = Operand{Kind: OperandString, Text: fnName, Pos: pos}
+	args := p.scalarState().whenRuns.allocDirty(1 + len(elems))
+	args[0] = ScalarWhen{Result: left, Pos: left.Pos}
+	for i, el := range elems {
+		args[i+1] = ScalarWhen{Result: el, Pos: el.Pos}
+	}
+	node.Whens = args
+	return node, nil
+}
+
+// parsePGArrayPathElements parses a PostgreSQL 1-D text array literal such as
+// `'{a,b}'` or `'{items,0,"key,1"}'` into string ScalarExpr elements.
+func (p *Parser) parsePGArrayPathElements(raw string, pos int, dst []*ScalarExpr) ([]*ScalarExpr, error) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return nil, newInvalidTextRepresentationError(p.lx.src, pos, "text[]",
+			"malformed array literal: must begin with '{' and end with '}'")
+	}
+	inner := trimmed[1 : len(trimmed)-1]
+	i := 0
+	for i < len(inner) && isPGPathSpace(inner[i]) {
+		i++
+	}
+	if i == len(inner) {
+		return dst, nil
+	}
+	for {
+		if i >= len(inner) {
+			return nil, newInvalidTextRepresentationError(p.lx.src, pos, "text[]", "malformed JSON path array")
+		}
+		var elem string
+		if inner[i] == '"' {
+			i++
+			start := i
+			hasEscape := false
+			closed := false
+			for i < len(inner) {
+				b := inner[i]
+				if b == '\\' {
+					if i+1 >= len(inner) {
+						return nil, newInvalidTextRepresentationError(p.lx.src, pos, "text[]", "malformed JSON path array")
+					}
+					hasEscape = true
+					i += 2
+					continue
+				}
+				if b == '"' {
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return nil, newInvalidTextRepresentationError(p.lx.src, pos, "text[]", "malformed JSON path array")
+			}
+			seg := inner[start:i]
+			i++
+			if !hasEscape {
+				elem = seg
+			} else {
+				elem = p.unescapePGArrayElem(seg)
+			}
+			for i < len(inner) && isPGPathSpace(inner[i]) {
+				i++
+			}
+		} else {
+			start := i
+			hasEscape := false
+			lastEnd := i
+			for i < len(inner) && inner[i] != ',' {
+				b := inner[i]
+				if b == '\\' {
+					if i+1 >= len(inner) {
+						return nil, newInvalidTextRepresentationError(p.lx.src, pos, "text[]", "malformed JSON path array")
+					}
+					hasEscape = true
+					i += 2
+					lastEnd = i
+					continue
+				}
+				if b == '"' {
+					return nil, newInvalidTextRepresentationError(p.lx.src, pos, "text[]", "malformed JSON path array")
+				}
+				i++
+				if !isPGPathSpace(b) {
+					lastEnd = i
+				}
+			}
+			if lastEnd == start {
+				return nil, newInvalidTextRepresentationError(p.lx.src, pos, "text[]", "malformed JSON path array")
+			}
+			seg := inner[start:lastEnd]
+			if !hasEscape {
+				elem = seg
+			} else {
+				elem = p.unescapePGArrayElem(seg)
+			}
+		}
+		sc := p.newScalar(ScalarLiteral, pos)
+		sc.Value = Operand{Kind: OperandString, Text: elem, Pos: pos}
+		dst = append(dst, sc)
+		if i == len(inner) {
+			return dst, nil
+		}
+		if inner[i] != ',' {
+			return nil, newInvalidTextRepresentationError(p.lx.src, pos, "text[]", "malformed JSON path array")
+		}
+		i++
+		for i < len(inner) && isPGPathSpace(inner[i]) {
+			i++
+		}
+	}
+}
+
+func isPGPathSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v'
+}
+
+func (p *Parser) unescapePGArrayElem(raw string) string {
+	var buf [64]byte
+	out := buf[:0]
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '\\' && i+1 < len(raw) {
+			i++
+		}
+		out = append(out, raw[i])
+	}
+	return p.intern(out)
+}

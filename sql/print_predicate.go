@@ -194,6 +194,8 @@ func (p *printer) scalarComparison(e *Expr) {
 
 func (p *printer) quantified(e *Expr) {
 	switch {
+	case e.Subquery != nil && e.Path != nil:
+		p.leaf(e)
 	case e.Path != nil && e.ScalarRight != nil:
 		p.leaf(e)
 	case e.ScalarLeft != nil:
@@ -202,6 +204,15 @@ func (p *printer) quantified(e *Expr) {
 		p.operand(e.Value)
 	}
 	p.comparison(e.Op)
+	if e.Subquery != nil {
+		if e.Insensitive {
+			p.word("ALL")
+		} else {
+			p.word("ANY")
+		}
+		p.subquery(e.Subquery)
+		return
+	}
 	if e.Insensitive {
 		p.word("ALL(")
 	} else {

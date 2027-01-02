@@ -286,6 +286,13 @@ func checkStatementInvariantsScoped(
 			if ref.Lateral != nil {
 				t.Fatalf("From[%d] CTE relation carries LATERAL state: %+v", i, ref)
 			}
+		case RelationFunction:
+			if ref.Name != "" || ref.Query != nil || ref.Function == nil || len(ref.Function.Columns) == 0 {
+				t.Fatalf("From[%d] has invalid function payload: %+v", i, ref)
+			}
+			for _, arg := range ref.Function.Args {
+				seen += checkScalarInvariants(t, s, arg, outer)
+			}
 		default:
 			t.Fatalf("From[%d] has unknown relation kind %d", i, ref.Kind)
 		}
@@ -495,11 +502,14 @@ func checkExprScoped(
 	t.Helper()
 	if e.Subquery != nil {
 		checkStatementInvariantsScoped(t, e.Subquery, e.Subquery.Correlation)
-		if e.Kind != ExprExists && e.Path == nil {
+		if e.Kind != ExprExists && e.Path == nil && e.ScalarLeft == nil {
 			t.Fatalf("a subquery leaf of kind %d has no outer path", e.Kind)
 		}
 		if e.Path != nil {
 			checkPath(t, s, e.Path, outer)
+		}
+		if e.ScalarLeft != nil {
+			return e.Subquery.Params + checkScalarInvariants(t, s, e.ScalarLeft, outer)
 		}
 		return e.Subquery.Params
 	}
