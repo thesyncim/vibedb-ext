@@ -43,8 +43,9 @@ var columnTypeSpecs = map[string]colTypeSpec{
 	"DATERANGE": {sqlType: "DATERANGE"}, "TSVECTOR": {sqlType: "TSVECTOR"}, "TSQUERY": {sqlType: "TSQUERY"},
 	"VECTOR": {sqlType: "VECTOR", flags: colTypeVector}, "SPARSEVEC": {sqlType: "SPARSEVEC", flags: colTypeSparseVec},
 	"VARCHAR": {modified: "VARCHAR"}, "BPCHAR": {modified: "BPCHAR"},
-	"NAME": {sqlType: "NAME"},
-	"CHAR": {sqlType: "BPCHAR(1)", modified: "BPCHAR"}, "NCHAR": {sqlType: "BPCHAR(1)", modified: "BPCHAR"},
+	"NAME":   {sqlType: "NAME"},
+	"CITEXT": {sqlType: "CITEXT"},
+	"CHAR":   {sqlType: "BPCHAR(1)", modified: "BPCHAR"}, "NCHAR": {sqlType: "BPCHAR(1)", modified: "BPCHAR"},
 	"CHARACTER": {sqlType: "BPCHAR(1)", modified: "BPCHAR", flags: colTypeCharacter},
 }
 
@@ -622,7 +623,7 @@ func jsonTypeOf(name []byte) (JSONType, bool) {
 	case "INTEGER", "INT", "INT2", "INT4", "INT8", "BIGINT", "SMALLINT", "TINYINT",
 		"SERIAL", "SMALLSERIAL", "BIGSERIAL", "SERIAL2", "SERIAL4", "SERIAL8", "OID":
 		return TypeInteger, true
-	case "STRING", "TEXT", "VARCHAR", "CLOB", "CHAR", "CHARACTER", "NCHAR", "BPCHAR", "NAME",
+	case "STRING", "TEXT", "VARCHAR", "CLOB", "CHAR", "CHARACTER", "NCHAR", "BPCHAR", "NAME", "CITEXT",
 		"DATE", "TIME", "TIMETZ", "DATETIME", "TIMESTAMP", "TIMESTAMPTZ", "INTERVAL",
 		"DATERANGE", "TSVECTOR", "TSQUERY", "SPARSEVEC",
 		"UUID", "BYTEA", "INET", "CIDR", "MACADDR", "XML":

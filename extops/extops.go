@@ -51,7 +51,8 @@ func BuiltinExtensionProvider(name string) string {
 		return "pgcrypto"
 	case "similarity", "word_similarity", "show_trgm":
 		return "pg_trgm"
-	case "citext_eq", "citext_ne", "citext_cmp", "citext_hash":
+	case "citext_eq", "citext_ne", "citext_lt", "citext_le", "citext_gt", "citext_ge",
+		"citext_cmp", "citext_hash", "citext_hash_extended", "citext_smaller", "citext_larger":
 		return "citext"
 	case "l2_distance", "cosine_distance", "inner_product", "l1_distance",
 		"vector_dims", "vector_norm", "colbert_maxsim", "rrf_score":
@@ -60,7 +61,8 @@ func BuiltinExtensionProvider(name string) string {
 		return "pg_stat_statements"
 	case "unaccent":
 		return "unaccent"
-	case "levenshtein", "levenshtein_less_equal", "soundex", "dmetaphone", "dmetaphone_alt":
+	case "levenshtein", "levenshtein_less_equal", "soundex", "text_soundex",
+		"difference", "metaphone", "dmetaphone", "dmetaphone_alt", "daitch_mokotoff":
 		return "fuzzystrmatch"
 	case "daterange", "lower_inf", "upper_inf", "isempty",
 		"daterange_contains_date", "daterange_overlaps", "daterange_contains_range":
